@@ -26,6 +26,76 @@ pub struct ResumoTesteServidor {
     pub tempo_inicializacao_ms: Option<u64>,
 }
 
+/// Modo de execucao do comando (`otimizar` rapido ou `analisar` completo).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModoExecucao {
+    #[default]
+    Otimizar,
+    Analisar,
+}
+
+impl ModoExecucao {
+    pub fn como_texto(self) -> &'static str {
+        match self {
+            Self::Otimizar => "otimizar",
+            Self::Analisar => "analisar",
+        }
+    }
+}
+
+/// Chamada a API do jogo agregada a partir de `.cpuprofile` (Etapa 4).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChamadaApiMedida {
+    pub funcao: String,
+    pub arquivo: String,
+    pub chamadas_total: u64,
+    pub chamadas_por_tick: f64,
+    pub tempo_ativo_us: u64,
+}
+
+/// Estatisticas de tempo por tick coletadas via `.mcstats` (unidades em microssegundos).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MetricasTempoTick {
+    pub amostras: usize,
+    pub media_us: f64,
+    pub p95_us: f64,
+    pub p99_us: f64,
+}
+
+/// Resumo consolidado de desempenho medido no BDS (Etapa 4, Secoes 7 e 9).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResumoDesempenho {
+    #[serde(default)]
+    pub modo: ModoExecucao,
+    pub ticks_medidos: u64,
+    pub ritmo_tick_ms_medio: Option<f64>,
+    pub memoria_script_usada_kb: Option<f64>,
+    pub memoria_script_alocada_kb: Option<f64>,
+    pub base_mundo_sem_addon_level_tick_us: Option<f64>,
+    pub level_tick_antes: Option<MetricasTempoTick>,
+    pub level_tick_depois: Option<MetricasTempoTick>,
+    pub script_tick_antes: Option<MetricasTempoTick>,
+    pub script_tick_depois: Option<MetricasTempoTick>,
+    pub script_job_tick_antes: Option<MetricasTempoTick>,
+    pub script_job_tick_depois: Option<MetricasTempoTick>,
+    pub comandos_por_tick_antes: Option<f64>,
+    pub comandos_por_tick_depois: Option<f64>,
+    #[serde(default)]
+    pub chamadas_antes: Vec<ChamadaApiMedida>,
+    #[serde(default)]
+    pub chamadas_depois: Vec<ChamadaApiMedida>,
+    #[serde(default)]
+    pub diferencas_chamadas: Vec<String>,
+    #[serde(default)]
+    pub diferencas_inscricoes: Vec<String>,
+    pub veredito_tempo: String,
+    #[serde(default)]
+    pub cenario_executado: Vec<String>,
+    #[serde(default)]
+    pub observacoes: Vec<String>,
+}
+
 /// Resultado completo de uma execucao do otimizador (contrato JSON executor -> bot).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Relatorio {
@@ -43,6 +113,8 @@ pub struct Relatorio {
     pub problemas: Vec<Problema>,
     #[serde(default)]
     pub teste_servidor: Option<ResumoTesteServidor>,
+    #[serde(default)]
+    pub desempenho: Option<ResumoDesempenho>,
     #[serde(default)]
     pub resumo_ia: Option<String>,
     pub aviso_obrigatorio: String,
@@ -147,6 +219,24 @@ pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
             ));
         }
     }
+    if let Some(d) = &rel.desempenho {
+        if let Some(top) = d.chamadas_antes.first() {
+            linhas.push(format!(
+                "Desempenho ({}): top API `{}` ({:.2}×/tick) | {}",
+                d.modo.como_texto(),
+                escapar_discord(&top.funcao),
+                top.chamadas_por_tick,
+                escapar_discord(&d.veredito_tempo)
+            ));
+        } else {
+            linhas.push(format!(
+                "Desempenho ({}): {} ticks | {}",
+                d.modo.como_texto(),
+                d.ticks_medidos,
+                escapar_discord(&d.veredito_tempo)
+            ));
+        }
+    }
     linhas.push("Nota: UUIDs e versões foram mantidos. Talvez seja necessário remover a versão antiga antes de importar.".to_string());
 
     if !rel.problemas.is_empty() {
@@ -194,7 +284,13 @@ pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
 /// Gera o relatorio completo em Markdown para envio como anexo `.md`.
 pub fn renderizar_markdown(rel: &Relatorio) -> String {
     let mut md = String::new();
-    let titulo = if rel.etapas.iter().any(|e| e.nome == "scripts_bundle") {
+    let titulo = if let Some(d) = &rel.desempenho {
+        if d.modo == ModoExecucao::Analisar {
+            "# Relatório de Análise de Desempenho (Etapa 4)\n\n"
+        } else {
+            "# Relatório de Otimização (Etapa 4)\n\n"
+        }
+    } else if rel.etapas.iter().any(|e| e.nome == "scripts_bundle") {
         "# Relatório de Otimização (Etapa 3)\n\n"
     } else if rel.teste_servidor.is_some() || rel.etapas.iter().any(|e| e.nome == "brarchive") {
         "# Relatório de Otimização (Etapa 2)\n\n"
@@ -338,8 +434,112 @@ pub fn renderizar_markdown(rel: &Relatorio) -> String {
         }
     }
 
+    if let Some(d) = &rel.desempenho {
+        md.push_str("\n## Desempenho medido no servidor Bedrock\n\n");
+        md.push_str(&format!("- **Modo:** `{}`\n", d.modo.como_texto()));
+        md.push_str(&format!("- **Ticks medidos:** {}\n", d.ticks_medidos));
+        md.push_str(&format!(
+            "- **Veredito de tempo:** {}\n",
+            sanitizar_texto_md(&d.veredito_tempo)
+        ));
+        if let Some(ritmo) = d.ritmo_tick_ms_medio {
+            md.push_str(&format!("- **Ritmo médio do tick:** {ritmo:.2} ms\n"));
+        }
+        if let Some(base_us) = d.base_mundo_sem_addon_level_tick_us {
+            md.push_str(&format!(
+                "- **Base do mundo sem addon (`level_tick` médio):** {:.2} ms ({:.0} µs)\n",
+                base_us / 1000.0,
+                base_us
+            ));
+        }
+        if let Some(usada) = d.memoria_script_usada_kb {
+            let aloc_txt = d
+                .memoria_script_alocada_kb
+                .map(|a| format!(" / alocada {a:.1} KB"))
+                .unwrap_or_default();
+            md.push_str(&format!(
+                "- **Memória dos scripts (total do runtime):** {usada:.1} KB{aloc_txt}\n"
+            ));
+        }
+        if let Some(cmd_a) = d.comandos_por_tick_antes {
+            let cmd_d = d
+                .comandos_por_tick_depois
+                .map(|v| format!(" → {v:.2}"))
+                .unwrap_or_default();
+            md.push_str(&format!("- **Comandos por tick:** {cmd_a:.2}{cmd_d}\n"));
+        }
+        if !d.cenario_executado.is_empty() {
+            md.push_str("\n### Cenário executado\n\n");
+            for c in &d.cenario_executado {
+                md.push_str(&format!("- {}\n", sanitizar_texto_md(c)));
+            }
+        }
+        if d.level_tick_antes.is_some()
+            || d.script_tick_antes.is_some()
+            || d.script_job_tick_antes.is_some()
+        {
+            md.push_str("\n### Tempos por tick (`.mcstats`)\n\n");
+            md.push_str(
+                "| Métrica | Antes média | Antes p95 | Antes p99 | Depois média | Depois p95 | Depois p99 |\n",
+            );
+            md.push_str("|---|---:|---:|---:|---:|---:|---:|\n");
+            for (rotulo, a, b) in [
+                ("`level_tick`", &d.level_tick_antes, &d.level_tick_depois),
+                ("`script_tick`", &d.script_tick_antes, &d.script_tick_depois),
+                (
+                    "`script_job_tick`",
+                    &d.script_job_tick_antes,
+                    &d.script_job_tick_depois,
+                ),
+            ] {
+                let (am, ap95, ap99) = formatar_metricas_linha(a.as_ref());
+                let (bm, bp95, bp99) = formatar_metricas_linha(b.as_ref());
+                md.push_str(&format!(
+                    "| {rotulo} | {am} | {ap95} | {ap99} | {bm} | {bp95} | {bp99} |\n"
+                ));
+            }
+        }
+        if !d.chamadas_antes.is_empty() {
+            md.push_str("\n### Principais chamadas à API (`.cpuprofile`, original)\n\n");
+            md.push_str("| Função | Arquivo | Chamadas | Chamadas/tick | Tempo ativo |\n");
+            md.push_str("|---|---|---:|---:|---:|\n");
+            for c in d.chamadas_antes.iter().take(20) {
+                md.push_str(&format!(
+                    "| `{}` | `{}` | {} | {:.2} | {:.2} ms |\n",
+                    sanitizar_codigo_md(&c.funcao),
+                    sanitizar_codigo_md(&c.arquivo),
+                    c.chamadas_total,
+                    c.chamadas_por_tick,
+                    c.tempo_ativo_us as f64 / 1000.0
+                ));
+            }
+        }
+        if !d.diferencas_chamadas.is_empty() {
+            md.push_str("\n### Diferenças nas chamadas por tick\n\n");
+            for dif in &d.diferencas_chamadas {
+                md.push_str(&format!("- {}\n", sanitizar_texto_md(dif)));
+            }
+        }
+        if !d.diferencas_inscricoes.is_empty() {
+            md.push_str("\n### Diferenças nas inscrições de eventos\n\n");
+            for dif in &d.diferencas_inscricoes {
+                md.push_str(&format!("- {}\n", sanitizar_texto_md(dif)));
+            }
+        }
+        if !d.observacoes.is_empty() {
+            md.push_str("\n### Observações da medição\n\n");
+            for obs in &d.observacoes {
+                md.push_str(&format!("- {}\n", sanitizar_texto_md(obs)));
+            }
+        }
+    }
+
     md.push_str("\n## Escopo ainda não incluído nesta etapa\n\n");
-    md.push_str("- Medição detalhada com profiler, `.mcstats` e jogador simulado (previsto para Etapa 4).\n");
+    if rel.desempenho.is_none() {
+        md.push_str(
+            "- Medição detalhada com profiler, `.mcstats` e jogador simulado (previsto para Etapa 4).\n",
+        );
+    }
     md.push_str("- Opções com perda mediante pedido explícito do usuário: paleta 256 cores, ícones e áudio Ogg (previsto para Etapa 5).\n");
 
     md.push_str("\n## Problemas apontados\n\n");
@@ -384,4 +584,15 @@ fn sanitizar_codigo_md(s: &str) -> String {
 
 fn sanitizar_texto_md(s: &str) -> String {
     s.replace(['\n', '\r'], " ")
+}
+
+fn formatar_metricas_linha(m: Option<&MetricasTempoTick>) -> (String, String, String) {
+    match m {
+        Some(v) if v.amostras > 0 => (
+            format!("{:.2} ms", v.media_us / 1000.0),
+            format!("{:.2} ms", v.p95_us / 1000.0),
+            format!("{:.2} ms", v.p99_us / 1000.0),
+        ),
+        _ => ("—".to_string(), "—".to_string(), "—".to_string()),
+    }
 }

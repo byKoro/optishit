@@ -227,6 +227,9 @@ pub fn analisar_codigo_js(codigo: &str) -> AnaliseScript {
     // Tambem detecta @minecraft/vanilla-data embutido em bundle ja compilado (>100 KB)
     if codigo.len() > 100 * 1024
         && (codigo.contains("@minecraft/vanilla-data")
+            || (codigo.contains("MinecraftBlockTypes")
+                && codigo.contains("MinecraftItemTypes")
+                && codigo.contains("MinecraftEntityTypes"))
             || (codigo.contains("MinecraftBlockTypes") && codigo.contains("MinecraftItemTypes")))
     {
         visitor.usa_vanilla_data = true;
