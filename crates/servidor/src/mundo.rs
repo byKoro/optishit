@@ -7,6 +7,7 @@
 use std::fs;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::Command;
 
 use nucleo::pacote::{EstruturaPacote, carregar_manifestos};
