@@ -16,6 +16,7 @@ pub struct CaminhosConfig {
     pub dir_temporario: PathBuf,
     pub bds_dir: Option<PathBuf>,
     pub pack_medicao: PathBuf,
+    pub esbuild: PathBuf,
 }
 
 impl Default for CaminhosConfig {
@@ -30,12 +31,18 @@ impl Default for CaminhosConfig {
         } else {
             PathBuf::from("7zz")
         };
+        let esbuild = if cfg!(windows) {
+            detectar_esbuild_windows().unwrap_or_else(|| PathBuf::from("esbuild.exe"))
+        } else {
+            PathBuf::from("esbuild")
+        };
         Self {
             sete_zip,
             bwrap: PathBuf::from("bwrap"),
             dir_temporario,
             bds_dir: None,
             pack_medicao: PathBuf::from("pack_medicao/registro"),
+            esbuild,
         }
     }
 }
@@ -195,6 +202,9 @@ impl Config {
                 }
                 ("caminhos", "pack_medicao") => {
                     cfg.caminhos.pack_medicao = PathBuf::from(parse_string(valor, num_linha)?);
+                }
+                ("caminhos", "esbuild") => {
+                    cfg.caminhos.esbuild = PathBuf::from(parse_string(valor, num_linha)?);
                 }
                 ("limites", "max_upload_bytes") => {
                     cfg.limites.max_upload_bytes = parse_u64(valor, num_linha)?;
@@ -383,6 +393,17 @@ fn detectar_sete_zip_windows() -> Option<PathBuf> {
         r"C:\Program Files (x86)\7-Zip\7z.exe",
         r"C:\Users\Usuario\AppData\Local\Programs\Prime Files\7z.exe",
     ];
+    for c in candidatos {
+        let p = PathBuf::from(c);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn detectar_esbuild_windows() -> Option<PathBuf> {
+    let candidatos = [r"C:\Users\Usuario\AppData\Local\Programs\esbuild\esbuild.exe"];
     for c in candidatos {
         let p = PathBuf::from(c);
         if p.is_file() {

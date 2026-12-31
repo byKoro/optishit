@@ -442,8 +442,80 @@ fn executar_pipeline_etapa2(
     .map_err(|e| e.to_string())?;
     verificar::verificar_outros_arquivos(&dir_orig, &dir_json_png).map_err(|e| e.to_string())?;
 
-    // Lista de candidatos do mais otimizado ao menos otimizado (ordem de rollback da Secao 8)
+    // Analise AST de scripts sempre roda em modo somente leitura (mesmo sem BDS)
+    let _ = etapas::scripts::analisar_scripts_pasta(
+        &dir_orig,
+        &extraido.estrutura,
+        config.limites.max_profundidade_json,
+        &mut lista_problemas,
+    );
+
+    // Lista de candidatos do mais otimizado ao menos otimizado (ordem de rollback da Secao 8:
+    // desativa scripts PRIMEIRO, depois .brarchive, depois PNG, mantendo JSON por ultimo).
     let mut planos: Vec<(PathBuf, Vec<ResultadoEtapa>)> = Vec::new();
+    let res_scripts_opt = if baseline_bds.is_some() {
+        let dir_scripts = dir_exec.join("snap_scripts");
+        copiar_diretorio(&dir_json_png, &dir_scripts).map_err(|e| e.to_string())?;
+        let mut probs_descartaveis = Vec::new();
+        let res_sc = etapas::scripts::otimizar_scripts_pasta(
+            &dir_scripts,
+            &extraido.estrutura,
+            &config.caminhos.esbuild,
+            Some(config.caminhos.bwrap.as_path()),
+            config.limites.timeout_otimizar_seg,
+            &config.limites,
+            &mut probs_descartaveis,
+        )
+        .map_err(|e| e.to_string())?;
+        Some((dir_scripts, res_sc))
+    } else {
+        None
+    };
+
+    if let Some((ref dir_sc, ref res_sc)) = res_scripts_opt
+        && res_sc.status == StatusEtapa::Aplicada
+    {
+        if quer_br {
+            let dir_sc_br = dir_exec.join("snap_scripts_br");
+            copiar_diretorio(dir_sc, &dir_sc_br).map_err(|e| e.to_string())?;
+            let res_br = servidor::otimizar_pasta_com_brarchive(
+                &dir_sc_br,
+                &extraido.estrutura,
+                bds_dir_ativo,
+                Some(config.caminhos.bwrap.as_path()),
+                config.servidor.usar_brarchive_nativo_fallback,
+                config.servidor.timeout_bds_seg,
+                &config.limites,
+            )
+            .map_err(|e| e.to_string())?;
+            planos.push((
+                dir_sc_br,
+                vec![res_json.clone(), res_png.clone(), res_sc.clone(), res_br],
+            ));
+        }
+        planos.push((
+            dir_sc.clone(),
+            vec![res_json.clone(), res_png.clone(), res_sc.clone()],
+        ));
+    }
+
+    let nota_scripts_fallback = match &res_scripts_opt {
+        Some((_, r)) if r.status != StatusEtapa::Aplicada => Some(r.clone()),
+        None => Some(ResultadoEtapa {
+            nome: "scripts_bundle".to_string(),
+            status: StatusEtapa::Pulada,
+            bytes_antes: 0,
+            bytes_depois: 0,
+            arquivos_alterados: 0,
+            arquivos_pulados: 0,
+            observacoes: vec![
+                "Scripts mantidos intactos porque o servidor Bedrock não pôde testar o addon (Seção 8)."
+                    .to_string(),
+            ],
+        }),
+        _ => None,
+    };
+
     if quer_br {
         let dir_br = dir_exec.join("snap_br");
         copiar_diretorio(&dir_json_png, &dir_br).map_err(|e| e.to_string())?;
@@ -457,9 +529,20 @@ fn executar_pipeline_etapa2(
             &config.limites,
         )
         .map_err(|e| e.to_string())?;
-        planos.push((dir_br, vec![res_json.clone(), res_png.clone(), res_br]));
+        let mut et = vec![res_json.clone(), res_png.clone()];
+        if let Some(rs) = &nota_scripts_fallback {
+            et.push(rs.clone());
+        }
+        et.push(res_br);
+        planos.push((dir_br, et));
     }
-    planos.push((dir_json_png, vec![res_json.clone(), res_png]));
+    {
+        let mut et = vec![res_json.clone(), res_png];
+        if let Some(rs) = &nota_scripts_fallback {
+            et.push(rs.clone());
+        }
+        planos.push((dir_json_png, et));
+    }
     planos.push((dir_json, vec![res_json]));
 
     let mut etapas_finais: Vec<ResultadoEtapa> = Vec::new();
@@ -543,6 +626,16 @@ fn executar_pipeline_etapa2(
         "Estrutura de arquivos, UUIDs, versões, dependências e entry preservados".to_string(),
         "Arquivos fora de JSON/PNG (scripts, .lang, .mcfunction, .mcstructure, sons, TGA/JPG) verificados".to_string(),
     ];
+
+    if etapas_finais
+        .iter()
+        .any(|e| e.nome == "scripts_bundle" && e.status == StatusEtapa::Aplicada)
+    {
+        verificacoes_ok.push(
+            "Scripts analisados via oxc_parser, agrupados com esbuild sem --minify-syntax e revalidados"
+                .to_string(),
+        );
+    }
 
     if etapas_finais
         .iter()

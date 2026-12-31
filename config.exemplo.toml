@@ -14,6 +14,8 @@ dir_temporario = "/tmp/bot-otimizador"
 bds_dir = ""
 # Pack de medicao proprio (coleta EntityTypes, BlockTypes e ItemTypes)
 pack_medicao = "pack_medicao/registro"
+# Executavel do esbuild (no Linux: "esbuild"; no Windows: caminho para esbuild.exe)
+esbuild = "esbuild"
 
 [limites]
 # 50 MB (teto maximo mesmo se o Discord permitir mais)

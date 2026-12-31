@@ -194,8 +194,9 @@ pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
 /// Gera o relatorio completo em Markdown para envio como anexo `.md`.
 pub fn renderizar_markdown(rel: &Relatorio) -> String {
     let mut md = String::new();
-    let titulo = if rel.teste_servidor.is_some() || rel.etapas.iter().any(|e| e.nome == "brarchive")
-    {
+    let titulo = if rel.etapas.iter().any(|e| e.nome == "scripts_bundle") {
+        "# Relatório de Otimização (Etapa 3)\n\n"
+    } else if rel.teste_servidor.is_some() || rel.etapas.iter().any(|e| e.nome == "brarchive") {
         "# Relatório de Otimização (Etapa 2)\n\n"
     } else {
         "# Relatório de Otimização (Etapa 1)\n\n"
@@ -338,8 +339,8 @@ pub fn renderizar_markdown(rel: &Relatorio) -> String {
     }
 
     md.push_str("\n## Escopo ainda não incluído nesta etapa\n\n");
-    md.push_str("- Scripts não foram analisados nem agrupados (previsto para Etapa 3).\n");
     md.push_str("- Medição detalhada com profiler, `.mcstats` e jogador simulado (previsto para Etapa 4).\n");
+    md.push_str("- Opções com perda mediante pedido explícito do usuário: paleta 256 cores, ícones e áudio Ogg (previsto para Etapa 5).\n");
 
     md.push_str("\n## Problemas apontados\n\n");
     if rel.problemas.is_empty() {
