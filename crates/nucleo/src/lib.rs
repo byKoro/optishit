@@ -273,3 +273,139 @@ impl Drop for PastaGuard {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// Executa o pipeline completo da Etapa 1 (extracao segura, validacao, JSON, PNG,
+/// verificacoes de integridade, empacotamento Deflate via 7-Zip e relatorio).
+pub fn executar_pipeline_etapa1(
+    entrada: &Path,
+    saida: &Path,
+    limites: &Limites,
+    sete_zip: &Path,
+    compatibilidade: Compatibilidade,
+) -> Result<relatorio::Relatorio, ErroNucleo> {
+    let tamanho_entrada_bytes = std::fs::metadata(entrada)
+        .map_err(|e| ErroNucleo::io(entrada.display().to_string(), e))?
+        .len();
+    let nome_entrada = entrada
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "addon".to_string());
+
+    let base_temp = saida
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&base_temp)
+        .map_err(|e| ErroNucleo::io(base_temp.display().to_string(), e))?;
+
+    let dir_exec = criar_pasta_trabalho_interna(&base_temp, "nucleo")?;
+    let _guard = PastaGuard(dir_exec.clone());
+    let dir_orig = dir_exec.join("original");
+    let dir_trab = dir_exec.join("trabalho");
+
+    // 1. Extracao segura e inventario
+    let extraido = pacote::extrair_pacote(entrada, &dir_orig, limites)?;
+    let manifestos = pacote::carregar_manifestos(
+        &dir_orig,
+        &extraido.estrutura,
+        limites.max_profundidade_json,
+    )?;
+    let inv_orig = pacote::construir_inventario(&dir_orig)?;
+
+    copiar_diretorio(&dir_orig, &dir_trab)?;
+
+    // 2. Regras estaticas de problemas
+    let mut problemas =
+        problemas::executar_regras_etapa1(&inv_orig, &manifestos, &dir_orig, limites);
+
+    // 3. Executa etapas de otimizacao da Etapa 1 (sem mexer em scripts nem .brarchive)
+    let etapas_lista: Vec<Box<dyn EtapaOtimizacao>> =
+        vec![Box::new(etapas::EtapaJson), Box::new(etapas::EtapaPng)];
+    let mut resultados_etapas = Vec::with_capacity(etapas_lista.len());
+
+    for etapa in etapas_lista {
+        let mut ctx = ContextoEtapa {
+            pasta_trabalho: &dir_trab,
+            pasta_original: &dir_orig,
+            limites,
+            compatibilidade,
+            problemas: &mut problemas,
+        };
+        let res = etapa.executar(&mut ctx)?;
+        resultados_etapas.push(res);
+    }
+
+    // 4. Verificacoes finais contra a copia original
+    let mut verificacoes_ok = vec![
+        "Assinatura zip e extração segura dentro dos limites".to_string(),
+        "Manifestos lidos e pacote verificado contra criptografia do Marketplace".to_string(),
+    ];
+
+    verificar::verificar_estrutura_e_manifestos(
+        &dir_orig,
+        &dir_trab,
+        &extraido.estrutura,
+        limites.max_profundidade_json,
+    )?;
+    verificacoes_ok.push(
+        "Estrutura de arquivos, UUIDs, versões, dependências e entry preservados".to_string(),
+    );
+
+    verificar::verificar_outros_arquivos(&dir_orig, &dir_trab)?;
+    verificacoes_ok.push(
+        "Arquivos fora de JSON/PNG (scripts, .lang, .mcfunction, .mcstructure, sons, TGA/JPG) idênticos byte a byte".to_string(),
+    );
+    verificacoes_ok.push(
+        "JSONs alterados verificados por sequência de tokens (números como texto exato) e árvore"
+            .to_string(),
+    );
+    verificacoes_ok.push(
+        "PNGs alterados verificados pixel a pixel em RGBA (incluindo RGB oculto com alfa 0)"
+            .to_string(),
+    );
+
+    // 5. Empacotamento Deflate -mx=9 e reabertura completa
+    let inv_depois = pacote::construir_inventario(&dir_trab)?;
+    let tamanho_empacotado = pacote::empacotar_e_verificar(
+        &dir_trab,
+        &extraido.estrutura,
+        saida,
+        sete_zip,
+        &dir_exec,
+        limites,
+    )?;
+    verificacoes_ok.push("Zip final reaberto e comparado byte a byte".to_string());
+
+    let (tamanho_saida_bytes, devolveu_original, motivo_original) = if tamanho_empacotado
+        >= tamanho_entrada_bytes
+    {
+        std::fs::copy(entrada, saida)
+            .map_err(|e| ErroNucleo::io(saida.display().to_string(), e))?;
+        (
+            tamanho_entrada_bytes,
+            true,
+            Some("o arquivo final não ficou menor que o original; original preservado".to_string()),
+        )
+    } else {
+        (tamanho_empacotado, false, None)
+    };
+
+    problemas.sort_by_key(|p| p.gravidade);
+
+    Ok(relatorio::Relatorio {
+        nome_entrada,
+        compatibilidade,
+        estrutura: extraido.estrutura,
+        tamanho_entrada_bytes,
+        tamanho_saida_bytes,
+        arquivos_antes: inv_orig.total_arquivos(),
+        arquivos_depois: inv_depois.total_arquivos(),
+        etapas: resultados_etapas,
+        verificacoes_ok,
+        devolveu_original,
+        motivo_original,
+        problemas,
+        aviso_obrigatorio: AVISO_OBRIGATORIO.to_string(),
+    })
+}
