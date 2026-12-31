@@ -23,9 +23,9 @@ if [ ! -x ./bin/7zz ]; then
     elif command -v 7z >/dev/null 2>&1; then
         ln -sf "$(command -v 7z)" ./bin/7zz
     else
-        echo "[discloud-deps] Baixando 7-Zip 24.09 Linux x86-64..."
+        echo "[discloud-deps] Baixando 7-Zip 26.07 Linux x86-64..."
         tmp7z=$(mktemp -d)
-        curl -fsSL "https://www.7-zip.org/a/7z2409-linux-x64.tar.xz" -o "$tmp7z/7z.tar.xz"
+        curl -fsSL "https://github.com/ip7z/7zip/releases/download/26.07/7z2607-linux-x64.tar.xz" -o "$tmp7z/7z.tar.xz"
         tar -xf "$tmp7z/7z.tar.xz" -C "$tmp7z" 7zz
         mv "$tmp7z/7zz" ./bin/7zz
         chmod +x ./bin/7zz
