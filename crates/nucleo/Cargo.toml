@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+oxc_allocator = "0.160.0"
+oxc_ast = "0.160.0"
+oxc_ast_visit = "0.160.0"
+oxc_parser = { version = "0.160.0", default-features = false }
+oxc_span = "0.160.0"
 oxipng = { version = "10.2.1", default-features = false }
 png = { version = "0.18.1", features = ["zlib-rs"] }
 serde = { version = "1.0.230", features = ["derive"] }
