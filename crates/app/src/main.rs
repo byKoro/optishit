@@ -202,7 +202,7 @@ fn cmd_otimizar(args: &[String]) -> Result<(), String> {
         .build()
         .map_err(|e| format!("falha ao iniciar runtime tokio single-thread: {e}"))?;
 
-    let rel = rt.block_on(executar_isolado(
+    let mut rel = rt.block_on(executar_isolado(
         &config,
         cfg_abs.as_deref(),
         &trabalho.dir,
@@ -210,6 +210,9 @@ fn cmd_otimizar(args: &[String]) -> Result<(), String> {
         &saida_temp,
         compat,
     ))?;
+    rt.block_on(app::ia::enriquecer_relatorio_com_ia_se_ativo(
+        &mut rel, &config.ia,
+    ));
 
     if let Some(pai) = saida_final.parent()
         && !pai.as_os_str().is_empty()

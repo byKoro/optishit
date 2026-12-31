@@ -43,6 +43,8 @@ pub struct Relatorio {
     pub problemas: Vec<Problema>,
     #[serde(default)]
     pub teste_servidor: Option<ResumoTesteServidor>,
+    #[serde(default)]
+    pub resumo_ia: Option<String>,
     pub aviso_obrigatorio: String,
 }
 
@@ -167,6 +169,19 @@ pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
 
     let aviso = format!("\n\n> {AVISO_OBRIGATORIO}");
     let mut corpo = linhas.join("\n");
+    if let Some(ia) = &rel.resumo_ia {
+        let trecho_ia = escapar_discord(ia.trim());
+        if !trecho_ia.is_empty() {
+            let espaco = 1950usize
+                .saturating_sub(aviso.chars().count())
+                .saturating_sub(corpo.chars().count())
+                .saturating_sub(18);
+            if espaco > 40 {
+                let curto: String = trecho_ia.chars().take(espaco).collect();
+                corpo.push_str(&format!("\n\n**Resumo (IA):** {curto}"));
+            }
+        }
+    }
     let limite_corpo = 1950usize.saturating_sub(aviso.chars().count());
     if corpo.chars().count() > limite_corpo {
         corpo = corpo.chars().take(limite_corpo.saturating_sub(1)).collect();
@@ -340,6 +355,20 @@ pub fn renderizar_markdown(rel: &Relatorio) -> String {
                 sanitizar_texto_md(&p.motivo),
                 sanitizar_texto_md(&p.sugestao),
             ));
+        }
+    }
+
+    if let Some(ia) = &rel.resumo_ia {
+        let limpo: String = ia
+            .chars()
+            .filter(|c| !c.is_control() || *c == '\n')
+            .collect();
+        let limpo = limpo.trim();
+        if !limpo.is_empty() {
+            md.push_str("\n## Resumo e próximos passos (gerado por IA)\n\n");
+            md.push_str("_Gerado apenas a partir das métricas/resultados acima (nenhum arquivo do addon foi enviado)._\n\n");
+            md.push_str(limpo);
+            md.push('\n');
         }
     }
 

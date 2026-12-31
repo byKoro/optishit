@@ -247,3 +247,72 @@ fn cli_otimizar_ponta_a_ponta_via_executor_e_limpeza_temp() {
         .collect();
     assert!(sobras.is_empty(), "sobraram temporários: {sobras:?}");
 }
+
+#[test]
+fn ia_config_payload_privado_url_e_escape() {
+    use app::ia::{montar_payload_resultados, validar_url_ia};
+    use nucleo::pacote::EstruturaPacote;
+    use nucleo::relatorio::{Relatorio, renderizar_markdown, renderizar_resumo_discord};
+    use nucleo::{Compatibilidade, Gravidade, Problema, TipoEvidencia};
+
+    let cfg = Config::parsear_toml(
+        "[ia]\nhabilitada = true\nbase_url = \"https://api.exemplo.com/v1\"\nmodelo = \"modelo-x\"\nenviar_nomes_arquivos = false\ntimeout_seg = 12\nmax_tokens = 400\n",
+    )
+    .expect("parsear secao [ia]");
+    assert!(cfg.ia.habilitada);
+    assert_eq!(cfg.ia.base_url, "https://api.exemplo.com/v1");
+    assert_eq!(cfg.ia.modelo, "modelo-x");
+    assert!(!cfg.ia.enviar_nomes_arquivos);
+    assert_eq!(cfg.ia.timeout_seg, 12);
+    assert_eq!(cfg.ia.max_tokens, 400);
+
+    assert!(validar_url_ia("https://generativelanguage.googleapis.com/v1beta/openai").is_ok());
+    assert!(validar_url_ia("http://127.0.0.1:8080/v1").is_ok());
+    assert!(validar_url_ia("http://api.exemplo.com/v1").is_err());
+
+    let mut rel = Relatorio {
+        nome_entrada: "secreto_addon.mcaddon".to_string(),
+        compatibilidade: Compatibilidade::Min12640,
+        estrutura: EstruturaPacote::McpackUnico,
+        tamanho_entrada_bytes: 1000,
+        tamanho_saida_bytes: 700,
+        arquivos_antes: 10,
+        arquivos_depois: 10,
+        etapas: Vec::new(),
+        verificacoes_ok: vec!["ok".to_string()],
+        devolveu_original: false,
+        motivo_original: None,
+        problemas: vec![Problema {
+            gravidade: Gravidade::Media,
+            arquivo: "entities/segredo_interno.json".to_string(),
+            evidencia: TipoEvidencia::Estatica,
+            detalhe: "erro secreto".to_string(),
+            motivo: "m".to_string(),
+            sugestao: "s".to_string(),
+        }],
+        teste_servidor: None,
+        resumo_ia: Some("Verifique @everyone e <@123>.".to_string()),
+        aviso_obrigatorio: AVISO_OBRIGATORIO.to_string(),
+    };
+
+    // Modo estrito nao vaza nomes de arquivos nem detalhes crus
+    let payload_estrito = montar_payload_resultados(&rel, false).to_string();
+    assert!(!payload_estrito.contains("segredo_interno"));
+    assert!(!payload_estrito.contains("erro secreto"));
+    assert!(!payload_estrito.contains("secreto_addon"));
+
+    // Modo completo inclui nomes sanitizados
+    let payload_nomes = montar_payload_resultados(&rel, true).to_string();
+    assert!(payload_nomes.contains("segredo_interno.json"));
+
+    let resumo_discord = renderizar_resumo_discord(&rel);
+    assert!(resumo_discord.contains(AVISO_OBRIGATORIO));
+    assert!(!resumo_discord.contains("@everyone"));
+    assert!(resumo_discord.contains("@\u{200B}everyone"));
+
+    rel.resumo_ia = Some("Resumo seguro.".to_string());
+    let md = renderizar_markdown(&rel);
+    assert!(md.contains("Resumo e próximos passos (gerado por IA)"));
+    assert!(md.contains("Resumo seguro."));
+    assert!(md.contains(AVISO_OBRIGATORIO));
+}

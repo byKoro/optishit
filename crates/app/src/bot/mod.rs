@@ -507,6 +507,7 @@ async fn processar_trabalho_fila(
     match res {
         Ok(mut rel) => {
             rel.nome_entrada = job.nome_entrada.clone();
+            crate::ia::enriquecer_relatorio_com_ia_se_ativo(&mut rel, &config.ia).await;
             let resumo = truncar_texto(&renderizar_resumo_discord(&rel), MAX_CONTEUDO_DISCORD);
             let md = renderizar_markdown(&rel).into_bytes();
             let nome_base = sanitizar_nome_saida(&job.nome_entrada, ext);

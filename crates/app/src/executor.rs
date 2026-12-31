@@ -620,6 +620,7 @@ fn executar_pipeline_etapa2(
         motivo_original,
         problemas: lista_problemas,
         teste_servidor: teste_servidor_final,
+        resumo_ia: None,
         aviso_obrigatorio: AVISO_OBRIGATORIO.to_string(),
     })
 }

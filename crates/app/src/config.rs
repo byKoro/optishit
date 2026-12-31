@@ -75,12 +75,36 @@ impl Default for BotConfig {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct IaConfig {
+    pub habilitada: bool,
+    pub base_url: String,
+    pub modelo: String,
+    pub enviar_nomes_arquivos: bool,
+    pub timeout_seg: u64,
+    pub max_tokens: u32,
+}
+
+impl Default for IaConfig {
+    fn default() -> Self {
+        Self {
+            habilitada: false,
+            base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),
+            modelo: "gemini-2.5-flash".to_string(),
+            enviar_nomes_arquivos: false,
+            timeout_seg: 15,
+            max_tokens: 600,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     pub caminhos: CaminhosConfig,
     pub limites: Limites,
     pub bot: BotConfig,
     pub servidor: ServidorConfig,
+    pub ia: IaConfig,
 }
 
 #[derive(Debug)]
@@ -128,7 +152,7 @@ impl Config {
                 }
                 secao = linha[1..linha.len() - 1].trim().to_string();
                 match secao.as_str() {
-                    "caminhos" | "limites" | "bot" => {}
+                    "caminhos" | "limites" | "bot" | "ia" => {}
                     outro => {
                         return Err(ErroConfig(format!(
                             "linha {num_linha}: seção desconhecida '[{outro}]'"
@@ -219,6 +243,24 @@ impl Config {
                 }
                 ("bot", "limite_requisicao_discord_bytes") => {
                     cfg.bot.limite_requisicao_discord_bytes = parse_u64(valor, num_linha)?;
+                }
+                ("ia", "habilitada") => {
+                    cfg.ia.habilitada = parse_bool(valor, num_linha)?;
+                }
+                ("ia", "base_url") => {
+                    cfg.ia.base_url = parse_string(valor, num_linha)?;
+                }
+                ("ia", "modelo") => {
+                    cfg.ia.modelo = parse_string(valor, num_linha)?;
+                }
+                ("ia", "enviar_nomes_arquivos") => {
+                    cfg.ia.enviar_nomes_arquivos = parse_bool(valor, num_linha)?;
+                }
+                ("ia", "timeout_seg") => {
+                    cfg.ia.timeout_seg = parse_u64(valor, num_linha)?;
+                }
+                ("ia", "max_tokens") => {
+                    cfg.ia.max_tokens = parse_u32(valor, num_linha)?;
                 }
                 _ => {
                     return Err(ErroConfig(format!(

@@ -407,6 +407,7 @@ pub fn executar_pipeline_etapa1(
         motivo_original,
         problemas,
         teste_servidor: None,
+        resumo_ia: None,
         aviso_obrigatorio: AVISO_OBRIGATORIO.to_string(),
     })
 }

@@ -47,3 +47,15 @@ max_trabalhos_usuario_hora = 5
 max_trabalhos_servidor_hora = 30
 # Margem de seguranca abaixo de 25 MiB (24 MiB)
 limite_requisicao_discord_bytes = 25165824
+
+[ia]
+# Opcional: gera secao complementar de resumo lendo APENAS o JSON de resultados (nunca o addon).
+# A chave e lida apenas da variavel de ambiente AI_API_KEY (nunca coloque neste arquivo).
+habilitada = false
+# Endpoint OpenAI-compativel (ex.: Gemini OpenAI endpoint, OpenAI, OpenRouter, Groq)
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+modelo = "gemini-2.5-flash"
+# false = envia apenas metricas/contagens (mais privado); true = inclui nomes/erros sanitizados
+enviar_nomes_arquivos = false
+timeout_seg = 15
+max_tokens = 600

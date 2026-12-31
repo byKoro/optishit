@@ -109,7 +109,7 @@ implantar/             serviço do systemd e instruções de instalação
   - Respeite `attachment_size_limit` e o limite de 25 MiB por requisição (envie separado se necessário).
   - Responda em até 3 s e trate expiração do token de interação (15 min).
   - Peça confirmação de autoria/permissão.
-  - Nunca envie o addon a serviços externos nem modelos de IA.
+  - Nunca envie arquivos, scripts, texturas, sons ou o `.mcaddon`/`.mcpack` a serviços externos nem modelos de IA. Opcionalmente, quando habilitado em `[ia]` com `AI_API_KEY` apenas no ambiente (nunca repassada ao `executor`), o `app` pode enviar somente um JSON enxuto de resultados/métricas para gerar uma seção complementar de resumo, mantendo sempre o relatório técnico determinístico, escape de menções e o aviso obrigatório.
   - Apague tudo ao terminar (inclusive em erro) e mantenha varredura periódica de temporários órfãos.
 
 ## 5. Aviso obrigatório em todo relatório (Seção 8)
