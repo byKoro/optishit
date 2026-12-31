@@ -89,6 +89,7 @@ impl Config {
 
     /// Faz o parse de um subconjunto estrito de TOML: `[secao]`, `chave = valor` (string, inteiro, bool) e comentarios `#`.
     pub fn parsear_toml(texto: &str) -> Result<Self, ErroConfig> {
+        let texto = texto.strip_prefix('\u{FEFF}').unwrap_or(texto);
         let mut cfg = Self::default();
         let mut secao = String::new();
 

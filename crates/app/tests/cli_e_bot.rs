@@ -68,6 +68,10 @@ fn parser_toml_aceita_config_exemplo_e_rejeita_invalido() {
     assert_eq!(cfg.limites.max_profundidade_mcpack, 1);
     assert_eq!(cfg.bot.limite_requisicao_discord_bytes, 25_165_824);
 
+    // Aceita BOM UTF-8 (comum ao editar config.toml no PowerShell/Windows)
+    let com_bom = format!("\u{FEFF}{exemplo}");
+    assert!(Config::parsear_toml(&com_bom).is_ok());
+
     assert!(Config::parsear_toml("[secao_inexistente]\nx = 1\n").is_err());
     assert!(Config::parsear_toml("[limites]\nmax_arquivos = \"texto\"\n").is_err());
     assert!(Config::parsear_toml("[limites]\nsem_igual\n").is_err());
