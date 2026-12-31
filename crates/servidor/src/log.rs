@@ -8,12 +8,38 @@ use serde::{Deserialize, Serialize};
 use crate::bds::ExecucaoBds;
 
 pub const MARCADOR_REGISTRO: &str = "OPTISHIT_REGISTRO:";
+pub const MARCADOR_RITMO: &str = "OPTISHIT_RITMO:";
+pub const MARCADOR_RUNTIME: &str = "OPTISHIT_RUNTIME:";
+pub const MARCADOR_CENARIO: &str = "OPTISHIT_CENARIO:";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegistroJogo {
     pub entidades: Vec<String>,
     pub blocos: Vec<String>,
     pub itens: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RitmoTick {
+    pub ticks: u64,
+    pub media_ms: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CenarioSimulado {
+    pub jogador_simulado: bool,
+    pub entidades_testadas: usize,
+    pub blocos_testados: usize,
+    pub itens_testados: usize,
+    pub erros_capturados: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeStatsJs {
+    #[serde(default, rename = "memoryUsedSize")]
+    pub memory_used_size: f64,
+    #[serde(default, rename = "memoryAllocatedSize")]
+    pub memory_allocated_size: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -24,6 +50,9 @@ pub struct AnaliseLogBds {
     pub erros: BTreeSet<String>,
     pub avisos: BTreeSet<String>,
     pub registro: Option<RegistroJogo>,
+    pub ritmo: Option<RitmoTick>,
+    pub cenario: Option<CenarioSimulado>,
+    pub runtime_stats: Option<RuntimeStatsJs>,
 }
 
 /// Remove codigos ANSI (`\x1b[...m`) e caracteres de controle (exceto tab).
@@ -136,6 +165,27 @@ pub fn analisar_log_bds(stdout: &str, stderr: &str) -> AnaliseLogBds {
             }
             continue;
         }
+        if let Some(pos) = trim.find(MARCADOR_RITMO) {
+            let json_str = trim[pos + MARCADOR_RITMO.len()..].trim();
+            if let Ok(ritmo) = serde_json::from_str::<RitmoTick>(json_str) {
+                res.ritmo = Some(ritmo);
+            }
+            continue;
+        }
+        if let Some(pos) = trim.find(MARCADOR_CENARIO) {
+            let json_str = trim[pos + MARCADOR_CENARIO.len()..].trim();
+            if let Ok(cenario) = serde_json::from_str::<CenarioSimulado>(json_str) {
+                res.cenario = Some(cenario);
+            }
+            continue;
+        }
+        if let Some(pos) = trim.find(MARCADOR_RUNTIME) {
+            let json_str = trim[pos + MARCADOR_RUNTIME.len()..].trim();
+            if let Ok(rt) = serde_json::from_str::<RuntimeStatsJs>(json_str) {
+                res.runtime_stats = Some(rt);
+            }
+            continue;
+        }
 
         let norm = normalizar_linha_log(trim);
         if norm.contains("No module matching")
@@ -167,13 +217,18 @@ fn eh_linha_erro(linha: &str) -> bool {
 }
 
 fn eh_linha_aviso(linha: &str) -> bool {
-    if linha.contains(MARCADOR_REGISTRO) {
+    if linha.contains(MARCADOR_REGISTRO)
+        || linha.contains(MARCADOR_RITMO)
+        || linha.contains(MARCADOR_CENARIO)
+        || linha.contains(MARCADOR_RUNTIME)
+    {
         return false;
     }
     // Ignora apenas avisos de spike/lentidao do nosso proprio pack auxiliar de medicao
     if linha.contains("[Watchdog]")
         && (linha.contains("Spike") || linha.contains("Slow"))
-        && linha.contains("Optishit Medição de Registro")
+        && (linha.contains("Optishit Medição de Registro")
+            || linha.contains("Optishit Medição de Desempenho"))
     {
         return false;
     }

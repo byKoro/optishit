@@ -14,6 +14,10 @@ dir_temporario = "/tmp/bot-otimizador"
 bds_dir = ""
 # Pack de medicao proprio (coleta EntityTypes, BlockTypes e ItemTypes)
 pack_medicao = "pack_medicao/registro"
+# Pack de medicao completo da Etapa 4 (APIs beta, jogador simulado e runtime stats)
+pack_medicao_desempenho = "pack_medicao/desempenho"
+# Cache numerico da base do mundo plano sem addon por versao do BDS
+dir_cache_base = "/tmp/bot-otimizador-cache"
 # Executavel do esbuild (no Linux: "esbuild"; no Windows: caminho para esbuild.exe)
 esbuild = "esbuild"
 
@@ -37,8 +41,15 @@ max_altura_imagem = 8192
 max_profundidade_json = 64
 # Tempo limite de /otimizar em segundos (10 min)
 timeout_otimizar_seg = 600
+# Tempo limite de /analisar em segundos (25 min)
+timeout_analisar_seg = 1500
 # Tempo limite por execucao do BDS em segundos
 timeout_bds_seg = 60
+# Janela de ticks para profiler em /otimizar (200 = 10 s) e /analisar (600 = 30 s)
+ticks_otimizar = 200
+ticks_analisar = 600
+# Numero de pares alternados (original/otimizado) em /analisar
+pares_analisar = 3
 # Usa gravador nativo em Rust para .brarchive quando o otimizador oficial do BDS nao estiver disponivel
 usar_brarchive_nativo_fallback = true
 

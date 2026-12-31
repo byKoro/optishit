@@ -80,6 +80,61 @@ pub struct PreparacaoBds {
     pub porta_v6: u16,
 }
 
+/// Opcoes extras para preparacao do mundo BDS (Etapa 4).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OpcoesMundoBds<'a> {
+    pub habilitar_mcstats: bool,
+    pub habilitar_experimentos_beta: bool,
+    pub level_dat_base: Option<&'a Path>,
+}
+
+/// Patch NBT minimo em `level.dat` para habilitar `gametest` (APIs Beta) dentro de `experiments`.
+/// Idempotente e atualiza o tamanho do payload LE em `level.dat[4..8]`.
+pub fn habilitar_beta_apis_em_level_dat(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() < 12 {
+        return Err("level.dat curto demais para aplicar experimento Beta APIs".to_string());
+    }
+    let needle = [
+        0x0A, 0x0B, 0x00, b'e', b'x', b'p', b'e', b'r', b'i', b'm', b'e', b'n', b't', b's',
+    ];
+    let Some(pos) = bytes.windows(needle.len()).position(|w| w == needle) else {
+        return Err("compound 'experiments' não encontrado em level.dat".to_string());
+    };
+    let ins_pos = pos + needle.len();
+
+    let mut out = bytes.to_vec();
+    let tag_gametest = [
+        0x01, 0x08, 0x00, b'g', b'a', b'm', b'e', b't', b'e', b's', b't', 0x01,
+    ];
+    if let Some(gt_rel) = out[ins_pos..]
+        .windows(tag_gametest.len() - 1)
+        .position(|w| w == &tag_gametest[..tag_gametest.len() - 1])
+    {
+        out[ins_pos + gt_rel + tag_gametest.len() - 1] = 0x01;
+    } else {
+        out.splice(ins_pos..ins_pos, tag_gametest);
+    }
+
+    for chave in [
+        b"experiments_ever_used".as_slice(),
+        b"saved_with_toggled_experiments".as_slice(),
+    ] {
+        let mut pat = Vec::with_capacity(3 + chave.len());
+        pat.push(0x01);
+        pat.extend_from_slice(&(chave.len() as u16).to_le_bytes());
+        pat.extend_from_slice(chave);
+        if let Some(kpos) = out.windows(pat.len()).position(|w| w == pat.as_slice())
+            && kpos + pat.len() < out.len()
+        {
+            out[kpos + pat.len()] = 0x01;
+        }
+    }
+
+    let payload_len = (out.len() - 8) as u32;
+    out[4..8].copy_from_slice(&payload_len.to_le_bytes());
+    Ok(out)
+}
+
 /// Prepara uma copia descartavel e segura do BDS para testar uma versao de um addon.
 pub fn preparar_instancia_bds(
     bds_dir: &Path,
@@ -88,6 +143,27 @@ pub fn preparar_instancia_bds(
     estrutura: &EstruturaPacote,
     pack_medicao_dir: Option<&Path>,
     max_prof_json: usize,
+) -> Result<PreparacaoBds, String> {
+    preparar_instancia_bds_com_opcoes(
+        bds_dir,
+        dir_exec,
+        pasta_addon,
+        estrutura,
+        pack_medicao_dir,
+        max_prof_json,
+        OpcoesMundoBds::default(),
+    )
+}
+
+/// Prepara uma copia descartavel do BDS com suporte a `.mcstats` e experimentos Beta APIs.
+pub fn preparar_instancia_bds_com_opcoes(
+    bds_dir: &Path,
+    dir_exec: &Path,
+    pasta_addon: &Path,
+    estrutura: &EstruturaPacote,
+    pack_medicao_dir: Option<&Path>,
+    max_prof_json: usize,
+    opcoes: OpcoesMundoBds<'_>,
 ) -> Result<PreparacaoBds, String> {
     let exe_orig = localizar_executavel_bds(bds_dir).ok_or_else(|| {
         format!(
@@ -99,7 +175,12 @@ pub fn preparar_instancia_bds(
     fs::create_dir_all(dir_exec)
         .map_err(|e| format!("falha ao criar pasta da instância BDS: {e}"))?;
     let home_dir = dir_exec.join("user_home");
-    fs::create_dir_all(&home_dir).map_err(|e| format!("falha ao criar user_home: {e}"))?;
+    fs::create_dir_all(home_dir.join("Minecraft Bedrock Server").join("logs"))
+        .map_err(|e| format!("falha ao criar user_home: {e}"))?;
+    fs::create_dir_all(dir_exec.join("logs").join("profiles"))
+        .map_err(|e| format!("falha ao criar logs/profiles: {e}"))?;
+    fs::create_dir_all(dir_exec.join("logs").join("diagnostics"))
+        .map_err(|e| format!("falha ao criar logs/diagnostics: {e}"))?;
 
     let mut junctions = Vec::new();
     let exe_dst = dir_exec.join(exe_orig.file_name().unwrap_or_default());
@@ -146,7 +227,7 @@ pub fn preparar_instancia_bds(
         .map_err(|e| format!("erro ao gravar permissions.json: {e}"))?;
 
     let (porta_v4, porta_v6) = reservar_portas_loopback();
-    let props = gerar_server_properties(porta_v4, porta_v6);
+    let props = gerar_server_properties_com_opcoes(porta_v4, porta_v6, opcoes.habilitar_mcstats);
     fs::write(dir_exec.join("server.properties"), props)
         .map_err(|e| format!("erro ao gravar server.properties: {e}"))?;
 
@@ -156,6 +237,18 @@ pub fn preparar_instancia_bds(
     let world_rp = world_dir.join("resource_packs");
     fs::create_dir_all(&world_bp).map_err(|e| format!("erro ao criar behavior_packs: {e}"))?;
     fs::create_dir_all(&world_rp).map_err(|e| format!("erro ao criar resource_packs: {e}"))?;
+    if let Some(base_ld) = opcoes.level_dat_base
+        && base_ld.is_file()
+    {
+        let raw = fs::read(base_ld).map_err(|e| format!("erro ao ler level.dat base: {e}"))?;
+        let final_bytes = if opcoes.habilitar_experimentos_beta {
+            habilitar_beta_apis_em_level_dat(&raw)?
+        } else {
+            raw
+        };
+        fs::write(world_dir.join("level.dat"), final_bytes)
+            .map_err(|e| format!("erro ao gravar level.dat: {e}"))?;
+    }
 
     let manifestos = carregar_manifestos(pasta_addon, estrutura, max_prof_json)
         .map_err(|e| format!("falha ao ler manifestos para teste BDS: {e}"))?;
@@ -248,6 +341,16 @@ pub fn preparar_instancia_bds(
 
 /// Gera `server.properties` com as configuracoes minimas e seguras das Secoes 5 e 6.
 pub fn gerar_server_properties(porta_v4: u16, porta_v6: u16) -> String {
+    gerar_server_properties_com_opcoes(porta_v4, porta_v6, false)
+}
+
+/// Gera `server.properties` com opcao de captura automatica `.mcstats`.
+pub fn gerar_server_properties_com_opcoes(
+    porta_v4: u16,
+    porta_v6: u16,
+    habilitar_mcstats: bool,
+) -> String {
+    let diag = if habilitar_mcstats { "true" } else { "false" };
     format!(
         "server-name=Optishit Test Server\n\
 gamemode=survival\n\
@@ -269,6 +372,7 @@ content-log-file-enabled=false\n\
 content-log-console-output-enabled=true\n\
 content-log-level=info\n\
 emit-server-telemetry=false\n\
+diagnostics-capture-auto-start={diag}\n\
 script-watchdog-enable=true\n\
 script-watchdog-enable-exception-handling=true\n\
 script-watchdog-enable-shutdown=true\n\

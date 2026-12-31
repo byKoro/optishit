@@ -1,0 +1,38 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "Optishit Medição de Desempenho",
+    "description": "Pack auxiliar interno (Etapa 4) com jogador simulado e coleta de runtime stats.",
+    "uuid": "d4e5f6a7-b8c9-4012-8345-6789abcdef01",
+    "version": [1, 0, 0],
+    "min_engine_version": [1, 21, 0]
+  },
+  "modules": [
+    {
+      "type": "data",
+      "uuid": "e5f6a7b8-c9d0-4123-9456-789abcdef012",
+      "version": [1, 0, 0]
+    },
+    {
+      "type": "script",
+      "language": "javascript",
+      "uuid": "f6a7b8c9-d0e1-4234-a567-89abcdef0123",
+      "version": [1, 0, 0],
+      "entry": "scripts/__optishit_medicao.js"
+    }
+  ],
+  "dependencies": [
+    {
+      "module_name": "@minecraft/server",
+      "version": "2.0.0"
+    },
+    {
+      "module_name": "@minecraft/debug-utilities",
+      "version": "1.0.0-beta"
+    },
+    {
+      "module_name": "@minecraft/server-gametest",
+      "version": "1.0.0-beta"
+    }
+  ]
+}

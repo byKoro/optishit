@@ -16,4 +16,19 @@ system.runTimeout(() => {
     const itens = ItemTypes.getAll().map((i) => i.id).sort();
 
     console.warn("OPTISHIT_REGISTRO:" + JSON.stringify({ entidades, blocos, itens }));
+
+    // Amostragem leve do ritmo do servidor usando Date.now() (resolucao de 1 ms)
+    const inicioMs = Date.now();
+    let ticks = 0;
+    const id = system.runInterval(() => {
+        ticks++;
+        if (ticks >= 40) {
+            system.clearRun(id);
+            const duracaoMs = Date.now() - inicioMs;
+            console.warn(
+                "OPTISHIT_RITMO:" +
+                    JSON.stringify({ ticks, media_ms: duracaoMs / ticks })
+            );
+        }
+    }, 1);
 }, 20);

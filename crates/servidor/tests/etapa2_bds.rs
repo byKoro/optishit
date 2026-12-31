@@ -123,6 +123,9 @@ fn normalizacao_e_comparacao_de_log_e_registro() {
         ),
         tempo_inicio_ms: Some(1800),
         pico_memoria_mb: Some(360.0),
+        perfil_cpu: None,
+        mcstats: None,
+        ticks_janela: 0,
     };
 
     // Erro espontaneo que aparece apenas em orig2 nao deve reprovar opt
