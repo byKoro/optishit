@@ -26,9 +26,35 @@ pub struct AnaliseLogBds {
     pub registro: Option<RegistroJogo>,
 }
 
-/// Normaliza uma linha de log removendo timestamps, Session IDs, UUIDs aleatorios e enderecos hex.
+/// Remove codigos ANSI (`\x1b[...m`) e caracteres de controle (exceto tab).
+pub fn remover_ansi(texto: &str) -> String {
+    let bytes = texto.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1B && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            i += 2;
+            while i < bytes.len() && !(0x40..=0x7E).contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] < 0x20 && bytes[i] != b'\t' {
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Normaliza uma linha de log removendo ANSI, timestamps, Session IDs, UUIDs, enderecos hex e ms flutuantes.
 pub fn normalizar_linha_log(linha: &str) -> String {
-    let mut s = linha.trim().to_string();
+    let mut s = remover_ansi(linha).trim().to_string();
     // Remove prefixo `[YYYY-MM-DD HH:MM:SS:mmm LEVEL] ` ou `[YYYY-MM-DD HH:MM:SS:mmm]`
     if s.starts_with('[')
         && let Some(pos_fecha) = s.find(']')
@@ -37,18 +63,28 @@ pub fn normalizar_linha_log(linha: &str) -> String {
     {
         s = s[pos_fecha + 1..].trim_start().to_string();
     }
-    // Remove UUIDs aleatorios e hex pointers
-    let mut tokens_limpos = Vec::new();
+    // Remove UUIDs aleatorios, hex pointers e duracoes em ms (ex.: (188ms) -> (<ms>))
+    let mut tokens_limpos: Vec<String> = Vec::new();
     for tok in s.split_whitespace() {
-        if parece_uuid(tok.trim_matches(|c: char| ",;:.()[]'\"".contains(c))) {
-            tokens_limpos.push("<uuid>");
+        let limpo = tok.trim_matches(|c: char| ",;:.()[]'\"".contains(c));
+        if parece_uuid(limpo) {
+            tokens_limpos.push("<uuid>".to_string());
         } else if let Some(hex) = tok.strip_prefix("0x")
             && hex.len() >= 6
             && hex.bytes().all(|b| b.is_ascii_hexdigit())
         {
-            tokens_limpos.push("<addr>");
+            tokens_limpos.push("<addr>".to_string());
+        } else if let Some(num) = limpo.strip_suffix("ms")
+            && !num.is_empty()
+            && num.bytes().all(|b| b.is_ascii_digit())
+        {
+            tokens_limpos.push(if tok.starts_with('(') && tok.ends_with(')') {
+                "(<ms>)".to_string()
+            } else {
+                "<ms>".to_string()
+            });
         } else {
-            tokens_limpos.push(tok);
+            tokens_limpos.push(tok.to_string());
         }
     }
     tokens_limpos.join(" ")
@@ -70,8 +106,9 @@ fn parece_uuid(t: &str) -> bool {
 pub fn analisar_log_bds(stdout: &str, stderr: &str) -> AnaliseLogBds {
     let mut res = AnaliseLogBds::default();
 
-    for linha in stdout.lines().chain(stderr.lines()) {
-        let trim = linha.trim();
+    for linha_bruta in stdout.lines().chain(stderr.lines()) {
+        let limpa = remover_ansi(linha_bruta);
+        let trim = limpa.trim();
         if trim.is_empty() {
             continue;
         }
@@ -131,6 +168,13 @@ fn eh_linha_erro(linha: &str) -> bool {
 
 fn eh_linha_aviso(linha: &str) -> bool {
     if linha.contains(MARCADOR_REGISTRO) {
+        return false;
+    }
+    // Ignora apenas avisos de spike/lentidao do nosso proprio pack auxiliar de medicao
+    if linha.contains("[Watchdog]")
+        && (linha.contains("Spike") || linha.contains("Slow"))
+        && linha.contains("Optishit Medição de Registro")
+    {
         return false;
     }
     linha.contains(" WARN]")

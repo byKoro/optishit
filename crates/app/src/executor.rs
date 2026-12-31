@@ -392,82 +392,85 @@ fn executar_pipeline_etapa2(
         }
     }
 
-    // Sequencia de combinacoes para rollback (comeca com tudo ativo e vai desligando na ordem da Secao 8)
+    // Executa etapas em passagem unica salvando snapshots para rollback sem recomprimir tudo
     let quer_br = compatibilidade == Compatibilidade::Min12640;
-    let mut planos: Vec<(bool, bool, bool)> = Vec::new();
+    let mut probs_json_png = Vec::new();
+
+    let dir_json = dir_exec.join("snap_json");
+    copiar_diretorio(&dir_orig, &dir_json).map_err(|e| e.to_string())?;
+    let res_json = {
+        let mut ctx = ContextoEtapa {
+            pasta_trabalho: &dir_json,
+            pasta_original: &dir_orig,
+            limites: &config.limites,
+            compatibilidade,
+            problemas: &mut probs_json_png,
+        };
+        etapas::EtapaJson
+            .executar(&mut ctx)
+            .map_err(|e| e.to_string())?
+    };
+    verificar::verificar_estrutura_e_manifestos(
+        &dir_orig,
+        &dir_json,
+        &extraido.estrutura,
+        config.limites.max_profundidade_json,
+    )
+    .map_err(|e| e.to_string())?;
+    verificar::verificar_outros_arquivos(&dir_orig, &dir_json).map_err(|e| e.to_string())?;
+
+    let dir_json_png = dir_exec.join("snap_json_png");
+    copiar_diretorio(&dir_json, &dir_json_png).map_err(|e| e.to_string())?;
+    let res_png = {
+        let mut ctx = ContextoEtapa {
+            pasta_trabalho: &dir_json_png,
+            pasta_original: &dir_orig,
+            limites: &config.limites,
+            compatibilidade,
+            problemas: &mut probs_json_png,
+        };
+        etapas::EtapaPng
+            .executar(&mut ctx)
+            .map_err(|e| e.to_string())?
+    };
+    verificar::verificar_estrutura_e_manifestos(
+        &dir_orig,
+        &dir_json_png,
+        &extraido.estrutura,
+        config.limites.max_profundidade_json,
+    )
+    .map_err(|e| e.to_string())?;
+    verificar::verificar_outros_arquivos(&dir_orig, &dir_json_png).map_err(|e| e.to_string())?;
+
+    // Lista de candidatos do mais otimizado ao menos otimizado (ordem de rollback da Secao 8)
+    let mut planos: Vec<(PathBuf, Vec<ResultadoEtapa>)> = Vec::new();
     if quer_br {
-        planos.push((true, true, true)); // json + png + brarchive
+        let dir_br = dir_exec.join("snap_br");
+        copiar_diretorio(&dir_json_png, &dir_br).map_err(|e| e.to_string())?;
+        let res_br = servidor::otimizar_pasta_com_brarchive(
+            &dir_br,
+            &extraido.estrutura,
+            bds_dir_ativo,
+            Some(config.caminhos.bwrap.as_path()),
+            config.servidor.usar_brarchive_nativo_fallback,
+            config.servidor.timeout_bds_seg,
+            &config.limites,
+        )
+        .map_err(|e| e.to_string())?;
+        planos.push((dir_br, vec![res_json.clone(), res_png.clone(), res_br]));
     }
-    planos.push((true, true, false)); // json + png
-    planos.push((true, false, false)); // so json
+    planos.push((dir_json_png, vec![res_json.clone(), res_png]));
+    planos.push((dir_json, vec![res_json]));
 
     let mut etapas_finais: Vec<ResultadoEtapa> = Vec::new();
     let mut dir_aprovado: Option<PathBuf> = None;
     let mut teste_servidor_final: Option<ResumoTesteServidor> = None;
     let mut motivo_fallback: Option<String> = None;
 
-    for (idx_plano, (usar_json, usar_png, usar_br)) in planos.into_iter().enumerate() {
-        let dir_cand = dir_exec.join(format!("cand_{idx_plano}"));
-        copiar_diretorio(&dir_orig, &dir_cand).map_err(|e| e.to_string())?;
-        let mut resultados_plano = Vec::new();
-        let mut probs_plano = Vec::new();
-
-        if usar_json {
-            let mut ctx = ContextoEtapa {
-                pasta_trabalho: &dir_cand,
-                pasta_original: &dir_orig,
-                limites: &config.limites,
-                compatibilidade,
-                problemas: &mut probs_plano,
-            };
-            resultados_plano.push(
-                etapas::EtapaJson
-                    .executar(&mut ctx)
-                    .map_err(|e| e.to_string())?,
-            );
-        }
-        if usar_png {
-            let mut ctx = ContextoEtapa {
-                pasta_trabalho: &dir_cand,
-                pasta_original: &dir_orig,
-                limites: &config.limites,
-                compatibilidade,
-                problemas: &mut probs_plano,
-            };
-            resultados_plano.push(
-                etapas::EtapaPng
-                    .executar(&mut ctx)
-                    .map_err(|e| e.to_string())?,
-            );
-        }
-
-        // Verifica conteudo antes de empacotar em .brarchive
-        verificar::verificar_estrutura_e_manifestos(
-            &dir_orig,
-            &dir_cand,
-            &extraido.estrutura,
-            config.limites.max_profundidade_json,
-        )
-        .map_err(|e| e.to_string())?;
-        verificar::verificar_outros_arquivos(&dir_orig, &dir_cand).map_err(|e| e.to_string())?;
-
-        if usar_br {
-            let res_br = servidor::otimizar_pasta_com_brarchive(
-                &dir_cand,
-                &extraido.estrutura,
-                bds_dir_ativo,
-                Some(config.caminhos.bwrap.as_path()),
-                config.servidor.usar_brarchive_nativo_fallback,
-                config.servidor.timeout_bds_seg,
-                &config.limites,
-            )
-            .map_err(|e| e.to_string())?;
-            resultados_plano.push(res_br);
-        }
-
+    for (idx_plano, (dir_cand, resultados_plano)) in planos.into_iter().enumerate() {
         // Se nao ha baseline do BDS, aceita o primeiro plano valido por conteudo
         let Some((ref o1, ref o2)) = baseline_bds else {
-            lista_problemas.extend(probs_plano);
+            lista_problemas.extend(probs_json_png.clone());
             etapas_finais = resultados_plano;
             dir_aprovado = Some(dir_cand);
             if bds_dir_ativo.is_some() {
@@ -496,7 +499,7 @@ fn executar_pipeline_etapa2(
         let resumo = servidor::comparar_execucoes(o1, o2, &opt_exec);
 
         if resumo.aprovado {
-            lista_problemas.extend(probs_plano);
+            lista_problemas.extend(probs_json_png.clone());
             etapas_finais = resultados_plano;
             dir_aprovado = Some(dir_cand);
             teste_servidor_final = Some(resumo);

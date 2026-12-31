@@ -86,6 +86,22 @@ fn normalizacao_e_comparacao_de_log_e_registro() {
     let l2 = "[2026-12-31 14:05:59:999 ERROR] Session aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee ptr 0x12345678";
     assert_eq!(normalizar_linha_log(l1), normalizar_linha_log(l2));
 
+    // Limpa codigos ANSI e normaliza tempos em ms flutuantes
+    let ansi1 = "\x1b[33m [2026-12-31 14:24:48:402 WARN] [Scripting] [Watchdog] Spike from 'User Pack' (112ms)\x1b[0m";
+    let ansi2 = "\x1b[33m [2026-12-31 14:25:01:900 WARN] [Scripting] [Watchdog] Spike from 'User Pack' (188ms)\x1b[0m";
+    let n1 = normalizar_linha_log(ansi1);
+    let n2 = normalizar_linha_log(ansi2);
+    assert!(!n1.contains('\x1b'));
+    assert_eq!(n1, n2);
+    assert!(n1.contains("(<ms>)"));
+
+    // Aviso de spike do nosso proprio pack auxiliar de medicao deve ser ignorado
+    let analise_self = analisar_log_bds(
+        "\x1b[33m [2026-12-31 14:24:48:402 WARN] [Scripting] [Watchdog] Spike from 'Optishit Medição de Registro' (188ms)\x1b[0m\n",
+        "",
+    );
+    assert!(analise_self.avisos.is_empty());
+
     let mk = |extra: &str, entidades: &str| ExecucaoBds {
         stdout: format!(
             "[2026-12-31 14:00:00:001 INFO] Version: 1.26.71.1\n\
