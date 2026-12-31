@@ -212,7 +212,7 @@ async fn registrar_comando_otimizar(
                     value: CommandOptionChoiceValue::String("compativel".to_string()),
                 },
                 CommandOptionChoice {
-                    name: "Menor, para 1.26.40+ (.brarchive na Etapa 2)".to_string(),
+                    name: "Menor (1.26.40+, com .brarchive)".to_string(),
                     name_localizations: None,
                     value: CommandOptionChoiceValue::String("1.26.40+".to_string()),
                 },

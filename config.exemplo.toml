@@ -10,6 +10,10 @@ sete_zip = "7zz"
 bwrap = "bwrap"
 # Diretorio base para pastas descartaveis de trabalho
 dir_temporario = "/tmp/bot-otimizador"
+# Pasta do Bedrock Dedicated Server (vazio = nao executa testes no servidor)
+bds_dir = ""
+# Pack de medicao proprio (coleta EntityTypes, BlockTypes e ItemTypes)
+pack_medicao = "pack_medicao/registro"
 
 [limites]
 # 50 MB (teto maximo mesmo se o Discord permitir mais)
@@ -31,6 +35,10 @@ max_altura_imagem = 8192
 max_profundidade_json = 64
 # Tempo limite de /otimizar em segundos (10 min)
 timeout_otimizar_seg = 600
+# Tempo limite por execucao do BDS em segundos
+timeout_bds_seg = 60
+# Usa gravador nativo em Rust para .brarchive quando o otimizador oficial do BDS nao estiver disponivel
+usar_brarchive_nativo_fallback = true
 
 [bot]
 # 0 = comandos globais; >0 = registra apenas neste servidor

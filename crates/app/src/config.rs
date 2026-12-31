@@ -14,6 +14,8 @@ pub struct CaminhosConfig {
     pub sete_zip: PathBuf,
     pub bwrap: PathBuf,
     pub dir_temporario: PathBuf,
+    pub bds_dir: Option<PathBuf>,
+    pub pack_medicao: PathBuf,
 }
 
 impl Default for CaminhosConfig {
@@ -32,6 +34,23 @@ impl Default for CaminhosConfig {
             sete_zip,
             bwrap: PathBuf::from("bwrap"),
             dir_temporario,
+            bds_dir: None,
+            pack_medicao: PathBuf::from("pack_medicao/registro"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ServidorConfig {
+    pub timeout_bds_seg: u64,
+    pub usar_brarchive_nativo_fallback: bool,
+}
+
+impl Default for ServidorConfig {
+    fn default() -> Self {
+        Self {
+            timeout_bds_seg: 60,
+            usar_brarchive_nativo_fallback: true,
         }
     }
 }
@@ -61,6 +80,7 @@ pub struct Config {
     pub caminhos: CaminhosConfig,
     pub limites: Limites,
     pub bot: BotConfig,
+    pub servidor: ServidorConfig,
 }
 
 #[derive(Debug)]
@@ -141,6 +161,17 @@ impl Config {
                 ("caminhos", "dir_temporario") => {
                     cfg.caminhos.dir_temporario = PathBuf::from(parse_string(valor, num_linha)?);
                 }
+                ("caminhos", "bds_dir") => {
+                    let s = parse_string(valor, num_linha)?;
+                    cfg.caminhos.bds_dir = if s.trim().is_empty() {
+                        None
+                    } else {
+                        Some(PathBuf::from(s))
+                    };
+                }
+                ("caminhos", "pack_medicao") => {
+                    cfg.caminhos.pack_medicao = PathBuf::from(parse_string(valor, num_linha)?);
+                }
                 ("limites", "max_upload_bytes") => {
                     cfg.limites.max_upload_bytes = parse_u64(valor, num_linha)?;
                 }
@@ -170,6 +201,12 @@ impl Config {
                 }
                 ("limites", "timeout_otimizar_seg") => {
                     cfg.limites.timeout_otimizar_seg = parse_u64(valor, num_linha)?;
+                }
+                ("limites", "timeout_bds_seg") => {
+                    cfg.servidor.timeout_bds_seg = parse_u64(valor, num_linha)?;
+                }
+                ("limites", "usar_brarchive_nativo_fallback") => {
+                    cfg.servidor.usar_brarchive_nativo_fallback = parse_bool(valor, num_linha)?;
                 }
                 ("bot", "guild_id") => {
                     cfg.bot.guild_id = parse_u64(valor, num_linha)?;
@@ -286,6 +323,16 @@ fn parse_u32(valor: &str, num_linha: usize) -> Result<u32, ErroConfig> {
     let v = parse_u64(valor, num_linha)?;
     u32::try_from(v)
         .map_err(|_| ErroConfig(format!("linha {num_linha}: valor fora do limite de u32")))
+}
+
+fn parse_bool(valor: &str, num_linha: usize) -> Result<bool, ErroConfig> {
+    match valor {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(ErroConfig(format!(
+            "linha {num_linha}: booleano inválido '{valor}' (use true ou false)"
+        ))),
+    }
 }
 
 fn detectar_sete_zip_windows() -> Option<PathBuf> {
