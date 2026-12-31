@@ -106,6 +106,15 @@ pub struct ParametrosExecutor<'a> {
     pub amostras_dir: Option<&'a Path>,
 }
 
+/// Retorna `None` apenas quando o operador deixou `bwrap = ""` explicitamente (ex.: container Discloud).
+fn bwrap_ativo(config: &Config) -> Option<&Path> {
+    if config.caminhos.bwrap.as_os_str().is_empty() {
+        None
+    } else {
+        Some(config.caminhos.bwrap.as_path())
+    }
+}
+
 /// Monta o comando para disparar o processo `executor` com ambiente limpo (sem `DISCORD_TOKEN`).
 pub fn construir_comando_executor(params: &ParametrosExecutor<'_>) -> Command {
     let ParametrosExecutor {
@@ -128,8 +137,8 @@ pub fn construir_comando_executor(params: &ParametrosExecutor<'_>) -> Command {
     let modo_str = modo.como_texto();
 
     #[cfg(target_os = "linux")]
-    let mut cmd = {
-        let mut c = Command::new(&config.caminhos.bwrap);
+    let mut cmd = if let Some(bwrap_bin) = bwrap_ativo(config) {
+        let mut c = Command::new(bwrap_bin);
         c.args([
             "--unshare-net",
             "--unshare-pid",
@@ -179,6 +188,8 @@ pub fn construir_comando_executor(params: &ParametrosExecutor<'_>) -> Command {
         }
         c.arg(exe);
         c
+    } else {
+        Command::new(exe)
     };
 
     #[cfg(not(target_os = "linux"))]
@@ -447,7 +458,7 @@ fn executar_pipeline_etapa2(
             bds,
             &dir_exec,
             &config.caminhos.dir_cache_base,
-            Some(config.caminhos.bwrap.as_path()),
+            bwrap_ativo(config),
             config.servidor.timeout_bds_seg,
         )
         .ok()
@@ -464,7 +475,7 @@ fn executar_pipeline_etapa2(
             dir_exec_base: &dir_exec,
             estrutura: &extraido.estrutura,
             pack_medicao_dir: pack_medicao_ativo,
-            bwrap: Some(config.caminhos.bwrap.as_path()),
+            bwrap: bwrap_ativo(config),
             timeout_seg: config.servidor.timeout_bds_seg,
             max_prof_json: config.limites.max_profundidade_json,
         };
@@ -569,7 +580,7 @@ fn executar_pipeline_etapa2(
                 &dir_json_png,
                 amostras_dir,
                 &config.caminhos.ffmpeg,
-                Some(config.caminhos.bwrap.as_path()),
+                bwrap_ativo(config),
                 config.servidor.timeout_bds_seg,
             )
             .map_err(|e| e.to_string())?;
@@ -606,7 +617,7 @@ fn executar_pipeline_etapa2(
             &dir_scripts,
             &extraido.estrutura,
             &config.caminhos.esbuild,
-            Some(config.caminhos.bwrap.as_path()),
+            bwrap_ativo(config),
             config.limites.timeout_otimizar_seg,
             &config.limites,
             &mut probs_descartaveis,
@@ -627,7 +638,7 @@ fn executar_pipeline_etapa2(
                 &dir_sc_br,
                 &extraido.estrutura,
                 bds_dir_ativo,
-                Some(config.caminhos.bwrap.as_path()),
+                bwrap_ativo(config),
                 config.servidor.usar_brarchive_nativo_fallback,
                 config.servidor.timeout_bds_seg,
                 &config.limites,
@@ -668,7 +679,7 @@ fn executar_pipeline_etapa2(
             &dir_br,
             &extraido.estrutura,
             bds_dir_ativo,
-            Some(config.caminhos.bwrap.as_path()),
+            bwrap_ativo(config),
             config.servidor.usar_brarchive_nativo_fallback,
             config.servidor.timeout_bds_seg,
             &config.limites,
@@ -720,7 +731,7 @@ fn executar_pipeline_etapa2(
             dir_exec_base: &dir_exec,
             estrutura: &extraido.estrutura,
             pack_medicao_dir: pack_medicao_ativo,
-            bwrap: Some(config.caminhos.bwrap.as_path()),
+            bwrap: bwrap_ativo(config),
             timeout_seg: config.servidor.timeout_bds_seg,
             max_prof_json: config.limites.max_profundidade_json,
         };

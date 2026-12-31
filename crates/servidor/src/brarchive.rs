@@ -333,8 +333,7 @@ fn executar_pack_optimizer(
     let arg_cfg = format!("PackOptimizerConfigPath={}", cfg_path.display());
 
     #[cfg(target_os = "linux")]
-    let mut cmd = {
-        let bwrap_bin = bwrap.unwrap_or_else(|| Path::new("bwrap"));
+    let mut cmd = if let Some(bwrap_bin) = bwrap {
         let mut c = Command::new(bwrap_bin);
         c.args([
             "--unshare-net",
@@ -363,6 +362,10 @@ fn executar_pack_optimizer(
         .arg("--")
         .arg(bds_exe)
         .arg(&arg_cfg);
+        c
+    } else {
+        let mut c = Command::new(bds_exe);
+        c.current_dir(bds_dir).arg(&arg_cfg);
         c
     };
 

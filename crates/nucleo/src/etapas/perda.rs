@@ -523,8 +523,8 @@ fn executar_ffmpeg_vorbis(
     timeout_seg: u64,
 ) -> bool {
     #[cfg(target_os = "linux")]
-    let mut cmd = {
-        let mut c = Command::new(bwrap.unwrap_or_else(|| Path::new("bwrap")));
+    let mut cmd = if let Some(bwrap_bin) = bwrap {
+        let mut c = Command::new(bwrap_bin);
         c.args([
             "--unshare-net",
             "--die-with-parent",
@@ -544,6 +544,8 @@ fn executar_ffmpeg_vorbis(
         .arg("--")
         .arg(ffmpeg_bin);
         c
+    } else {
+        Command::new(ffmpeg_bin)
     };
     #[cfg(not(target_os = "linux"))]
     let mut cmd = {

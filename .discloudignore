@@ -1,0 +1,9 @@
+/target
+/.git
+/tmp
+/tmp_cache_base
+/saida
+/bds
+config.toml
+*.local.toml
+.env

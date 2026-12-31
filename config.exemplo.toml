@@ -69,7 +69,7 @@ limite_requisicao_discord_bytes = 25165824
 habilitada = false
 # Endpoint OpenAI-compativel (ex.: Gemini OpenAI endpoint, OpenAI, OpenRouter, Groq)
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
-modelo = "gemini-2.5-flash"
+modelo = "gemini-3.5-flash-lite"
 # false = envia apenas metricas/contagens (mais privado); true = inclui nomes/erros sanitizados
 enviar_nomes_arquivos = false
 timeout_seg = 15

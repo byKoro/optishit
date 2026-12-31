@@ -695,8 +695,7 @@ fn executar_esbuild(
     }
 
     #[cfg(target_os = "linux")]
-    let mut cmd = {
-        let bwrap_bin = bwrap.unwrap_or_else(|| Path::new("bwrap"));
+    let mut cmd = if let Some(bwrap_bin) = bwrap {
         let mut c = Command::new(bwrap_bin);
         c.args([
             "--unshare-net",
@@ -725,6 +724,10 @@ fn executar_esbuild(
         .arg("--")
         .arg(esbuild_bin)
         .args(&args);
+        c
+    } else {
+        let mut c = Command::new(esbuild_bin);
+        c.current_dir(pasta_pack).args(&args);
         c
     };
 

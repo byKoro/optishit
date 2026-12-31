@@ -234,8 +234,7 @@ fn rodar_processo_bds(
     ticks_janela: u64,
 ) -> Result<ExecucaoBds, String> {
     #[cfg(target_os = "linux")]
-    let mut cmd = {
-        let bwrap_bin = cfg.bwrap.unwrap_or_else(|| Path::new("bwrap"));
+    let mut cmd = if let Some(bwrap_bin) = cfg.bwrap {
         let mut c = Command::new(bwrap_bin);
         c.args([
             "--unshare-net",
@@ -263,6 +262,10 @@ fn rodar_processo_bds(
         .arg(inst_dir)
         .arg("--")
         .arg(inst_exe);
+        c
+    } else {
+        let mut c = Command::new(inst_exe);
+        c.current_dir(inst_dir);
         c
     };
 

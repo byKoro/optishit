@@ -121,7 +121,7 @@ impl Default for IaConfig {
         Self {
             habilitada: false,
             base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),
-            modelo: "gemini-2.5-flash".to_string(),
+            modelo: "gemini-3.5-flash-lite".to_string(),
             enviar_nomes_arquivos: false,
             timeout_seg: 15,
             max_tokens: 600,

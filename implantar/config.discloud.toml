@@ -1,0 +1,54 @@
+# Configuracao padrao para deploy na Discloud (sem segredos).
+# Defina DISCORD_TOKEN e AI_API_KEY nas variaveis de ambiente do painel da Discloud.
+
+[caminhos]
+sete_zip = "./bin/7zz"
+# Vazio apenas em container PaaS (ex.: Discloud). Em VPS Ubuntu x86-64, use bwrap = "bwrap".
+bwrap = ""
+dir_temporario = "./tmp"
+bds_dir = ""
+pack_medicao = "pack_medicao/registro"
+pack_medicao_desempenho = "pack_medicao/desempenho"
+dir_cache_base = "./tmp_cache_base"
+esbuild = "./bin/esbuild"
+ffmpeg = "ffmpeg"
+
+[limites]
+max_upload_bytes = 52428800
+max_bytes_descompactados = 314572800
+max_arquivos = 20000
+max_bytes_por_arquivo = 52428800
+max_proporcao_zip = 100
+max_profundidade_mcpack = 1
+max_largura_imagem = 8192
+max_altura_imagem = 8192
+max_profundidade_json = 64
+timeout_otimizar_seg = 600
+timeout_analisar_seg = 1500
+timeout_bds_seg = 60
+ticks_otimizar = 200
+ticks_analisar = 600
+pares_analisar = 3
+usar_brarchive_nativo_fallback = true
+
+[bot]
+guild_id = 0
+max_trabalhos_usuario_hora = 5
+max_trabalhos_servidor_hora = 30
+limite_requisicao_discord_bytes = 25165824
+
+[ia]
+# Resumo complementar lendo apenas metricas JSON (nunca envia arquivos do addon).
+# A chave AI_API_KEY deve ser configurada apenas no painel de variaveis de ambiente.
+habilitada = true
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+modelo = "gemini-3.5-flash-lite"
+enviar_nomes_arquivos = false
+timeout_seg = 15
+max_tokens = 600
+
+[arquivos_grandes]
+habilitado = false
+dir_publico = ""
+url_base = ""
+validade_horas = 24

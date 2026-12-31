@@ -267,8 +267,27 @@ fn ia_config_payload_privado_url_e_escape() {
     assert_eq!(cfg.ia.max_tokens, 400);
 
     assert!(validar_url_ia("https://generativelanguage.googleapis.com/v1beta/openai").is_ok());
+    assert!(validar_url_ia("https://aiplatform.googleapis.com/v1/publishers/google").is_ok());
     assert!(validar_url_ia("http://127.0.0.1:8080/v1").is_ok());
     assert!(validar_url_ia("http://api.exemplo.com/v1").is_err());
+    let (v_uri, eh_vertex) = app::ia::construir_uri_ia(
+        "https://aiplatform.googleapis.com/v1/publishers/google",
+        "gemini-2.5-flash",
+    )
+    .expect("vertex uri");
+    assert!(eh_vertex);
+    assert_eq!(
+        v_uri.to_string(),
+        "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent"
+    );
+    let discloud_cfg_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("implantar")
+        .join("config.discloud.toml");
+    let discloud_cfg = Config::carregar(Some(&discloud_cfg_path)).expect("config.discloud.toml");
+    assert!(discloud_cfg.ia.habilitada);
+    assert!(discloud_cfg.caminhos.bwrap.as_os_str().is_empty());
 
     let mut rel = Relatorio {
         nome_entrada: "secreto_addon.mcaddon".to_string(),
