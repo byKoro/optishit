@@ -4,9 +4,10 @@ use std::io::Write;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use nucleo::relatorio::MetricasTempoTick;
+use nucleo::relatorio::{ChamadaApiMedida, MetricasTempoTick};
 use servidor::{
-    avaliar_veredito_tempo, habilitar_beta_apis_em_level_dat, parsear_cpuprofile, parsear_mcstats,
+    AnaliseLogBds, ExecucaoBds, PerfilCpu, avaliar_veredito_tempo, comparar_chamadas_por_tick,
+    habilitar_beta_apis_em_level_dat, parsear_cpuprofile, parsear_mcstats,
 };
 
 fn b64_encode(input: &[u8]) -> String {
@@ -172,4 +173,63 @@ fn avaliar_veredito_tempo_respeita_limites_secao_7() {
     assert!(
         avaliar_veredito_tempo(Some(&a), Some(&ruim), None, None).starts_with("piora detectada:")
     );
+}
+
+#[test]
+fn comparar_chamadas_agrega_multiplos_modulos_no_bundle() {
+    let mk_exec = |chamadas: Vec<ChamadaApiMedida>| ExecucaoBds {
+        stdout: String::new(),
+        stderr: String::new(),
+        analise: AnaliseLogBds::default(),
+        tempo_inicio_ms: None,
+        pico_memoria_mb: None,
+        perfil_cpu: Some(PerfilCpu {
+            chamadas,
+            ..Default::default()
+        }),
+        mcstats: None,
+        ticks_janela: 200,
+    };
+
+    let orig = mk_exec(vec![
+        ChamadaApiMedida {
+            funcao: "Dimension::getEntities".to_string(),
+            arquivo: "a.js".to_string(),
+            chamadas_total: 400,
+            chamadas_por_tick: 2.0,
+            tempo_ativo_us: 100,
+        },
+        ChamadaApiMedida {
+            funcao: "Dimension::getEntities".to_string(),
+            arquivo: "b.js".to_string(),
+            chamadas_total: 500,
+            chamadas_por_tick: 2.5,
+            tempo_ativo_us: 100,
+        },
+        ChamadaApiMedida {
+            funcao: "Dimension::getEntities".to_string(),
+            arquivo: "c.js".to_string(),
+            chamadas_total: 300,
+            chamadas_por_tick: 1.5,
+            tempo_ativo_us: 100,
+        },
+    ]);
+
+    let opt_ok = mk_exec(vec![ChamadaApiMedida {
+        funcao: "Dimension::getEntities".to_string(),
+        arquivo: "index.js".to_string(),
+        chamadas_total: 1220,
+        chamadas_por_tick: 6.1,
+        tempo_ativo_us: 300,
+    }]);
+    let opt_ruim = mk_exec(vec![ChamadaApiMedida {
+        funcao: "Dimension::getEntities".to_string(),
+        arquivo: "index.js".to_string(),
+        chamadas_total: 1900,
+        chamadas_por_tick: 9.5,
+        tempo_ativo_us: 500,
+    }]);
+
+    assert!(comparar_chamadas_por_tick(std::slice::from_ref(&orig), &[opt_ok]).is_empty());
+    assert!(!comparar_chamadas_por_tick(&[orig], &[opt_ruim]).is_empty());
 }

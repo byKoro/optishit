@@ -3,6 +3,7 @@
 *.local.toml
 .env
 /tmp/
+/tmp_cache_base/
 /bds/
 /saida/
 **/*.rs.bk

@@ -772,7 +772,8 @@ pub fn comparar_desempenho(
     }
 }
 
-/// Compara chamadas/tick do otimizado contra a variacao natural das execucoes originais.
+/// Compara chamadas/tick da API nativa (`::`) agregadas por nome de funcao,
+/// evitando falsos positivos quando varios modulos `.js` sao reunidos em um unico bundle.
 pub fn comparar_chamadas_por_tick(
     orig_execs: &[ExecucaoBds],
     opt_execs: &[ExecucaoBds],
@@ -783,11 +784,14 @@ pub fn comparar_chamadas_por_tick(
     let mut por_fn_orig: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
     for ex in orig_execs {
         if let Some(p) = &ex.perfil_cpu {
+            let mut soma_exec: BTreeMap<&str, f64> = BTreeMap::new();
             for c in &p.chamadas {
-                por_fn_orig
-                    .entry(c.funcao.as_str())
-                    .or_default()
-                    .push(c.chamadas_por_tick);
+                if c.funcao.contains("::") {
+                    *soma_exec.entry(c.funcao.as_str()).or_insert(0.0) += c.chamadas_por_tick;
+                }
+            }
+            for (funcao, total_tick) in soma_exec {
+                por_fn_orig.entry(funcao).or_default().push(total_tick);
             }
         }
     }
@@ -795,12 +799,16 @@ pub fn comparar_chamadas_por_tick(
         return Vec::new();
     }
 
+    let mut soma_opt: BTreeMap<&str, f64> = BTreeMap::new();
+    for c in &opt_prof.chamadas {
+        if c.funcao.contains("::") {
+            *soma_opt.entry(c.funcao.as_str()).or_insert(0.0) += c.chamadas_por_tick;
+        }
+    }
+
     let mut difs = Vec::new();
-    for c_opt in &opt_prof.chamadas {
-        let vals = por_fn_orig
-            .get(c_opt.funcao.as_str())
-            .cloned()
-            .unwrap_or_default();
+    for (funcao, total_opt) in soma_opt {
+        let vals = por_fn_orig.get(funcao).cloned().unwrap_or_default();
         let max_orig = vals.iter().copied().fold(0.0f64, f64::max);
         let min_orig = if vals.is_empty() {
             0.0
@@ -809,10 +817,9 @@ pub fn comparar_chamadas_por_tick(
         };
         let variacao = (max_orig - min_orig).max(0.0);
         let limite = max_orig + (variacao * 1.5).max(0.25);
-        if c_opt.chamadas_por_tick > limite {
+        if total_opt > limite {
             difs.push(format!(
-                "`{}`: {:.2}×/tick no otimizado > limite {:.2}×/tick (original: {:.2}..{:.2})",
-                c_opt.funcao, c_opt.chamadas_por_tick, limite, min_orig, max_orig
+                "`{funcao}`: {total_opt:.2}×/tick no otimizado > limite {limite:.2}×/tick (original: {min_orig:.2}..{max_orig:.2})"
             ));
         }
     }
