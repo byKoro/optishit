@@ -1,0 +1,689 @@
+//! Bot Discord em `twilight-gateway` + `twilight-http` 0.18.0.
+//!
+//! - Sem cache e com `Intents::empty()` (apenas comandos slash).
+//! - Fila sequencial: um addon por vez, com resposta imediata (< 3 s) e posicao na fila.
+//! - Download imediato em streaming via `hyper`/`hyper-rustls` com lista branca de hosts.
+//! - Escape seguro de nomes/logs e `AllowedMentions::default()` em todas as mensagens.
+
+pub mod download;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use nucleo::Compatibilidade;
+use nucleo::relatorio::{
+    escapar_discord, formatar_bytes, renderizar_markdown, renderizar_resumo_discord,
+};
+use tokio::sync::mpsc;
+use twilight_gateway::{Event, EventTypeFlags, Intents, Shard, ShardId, StreamExt as _};
+use twilight_http::Client as HttpClient;
+use twilight_model::application::command::{
+    CommandOption, CommandOptionChoice, CommandOptionChoiceValue, CommandOptionType,
+};
+use twilight_model::application::interaction::application_command::CommandOptionValue;
+use twilight_model::application::interaction::{Interaction, InteractionData};
+use twilight_model::channel::message::AllowedMentions;
+use twilight_model::http::attachment::Attachment;
+use twilight_model::http::interaction::{
+    InteractionResponse, InteractionResponseData, InteractionResponseType,
+};
+use twilight_model::id::Id;
+use twilight_model::id::marker::{ApplicationMarker, ChannelMarker, GuildMarker};
+
+use crate::config::Config;
+use crate::executor::{TrabalhoTemp, executar_isolado, varrer_temporarios_orfaos};
+use crate::fila::{ContadorFila, LimitadorTaxa};
+
+const LIMITE_TOKEN_INTERACAO: Duration = Duration::from_secs(14 * 60);
+const INTERVALO_VARREDURA_ORFAOS: Duration = Duration::from_secs(15 * 60);
+const IDADE_MAX_ORFAOS: Duration = Duration::from_secs(60 * 60);
+const MAX_CONTEUDO_DISCORD: usize = 1950;
+
+struct TrabalhoFila {
+    trabalho: TrabalhoTemp,
+    arquivo_entrada: PathBuf,
+    nome_entrada: String,
+    compatibilidade: Compatibilidade,
+    recebido_em: Instant,
+    interaction_token: String,
+    application_id: Id<ApplicationMarker>,
+    channel_id: Option<Id<ChannelMarker>>,
+    attachment_size_limit: u64,
+}
+
+pub async fn iniciar_bot(
+    token: String,
+    config: Config,
+    config_path: Option<PathBuf>,
+) -> Result<(), String> {
+    // twilight-http / twilight-gateway 0.18 nao ativam um CryptoProvider automaticamente.
+    // Mantemos `ring` (ja no Cargo.lock) para evitar dependencias de build como cmake/NASM.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let config = Arc::new(config);
+    let config_path = Arc::new(config_path);
+
+    let http = Arc::new(
+        HttpClient::builder()
+            .token(token.clone())
+            .default_allowed_mentions(AllowedMentions::default())
+            .build(),
+    );
+
+    let limitador = Arc::new(Mutex::new(LimitadorTaxa::new(
+        config.bot.max_trabalhos_usuario_hora,
+        config.bot.max_trabalhos_servidor_hora,
+    )));
+    let contador_fila = Arc::new(Mutex::new(ContadorFila::default()));
+
+    // Varredura inicial de temporarios orfaos
+    varrer_temporarios_orfaos(&config.caminhos.dir_temporario, IDADE_MAX_ORFAOS);
+
+    // Canal FIFO para processar estritamente um addon por vez
+    let (tx_fila, mut rx_fila) = mpsc::channel::<TrabalhoFila>(32);
+
+    // Tarefa unica do trabalhador
+    let http_worker = Arc::clone(&http);
+    let cfg_worker = Arc::clone(&config);
+    let cfg_path_worker = Arc::clone(&config_path);
+    let contador_worker = Arc::clone(&contador_fila);
+    tokio::spawn(async move {
+        while let Some(job) = rx_fila.recv().await {
+            processar_trabalho_fila(&http_worker, &cfg_worker, cfg_path_worker.as_deref(), job)
+                .await;
+            if let Ok(mut c) = contador_worker.lock() {
+                c.concluir();
+            }
+        }
+    });
+
+    // Tarefa periodica de limpeza de temporarios orfaos e janelas de rate limit
+    let dir_temp_limpeza = config.caminhos.dir_temporario.clone();
+    let limitador_limpeza = Arc::clone(&limitador);
+    tokio::spawn(async move {
+        let mut intervalo = tokio::time::interval(INTERVALO_VARREDURA_ORFAOS);
+        intervalo.tick().await;
+        loop {
+            intervalo.tick().await;
+            varrer_temporarios_orfaos(&dir_temp_limpeza, IDADE_MAX_ORFAOS);
+            if let Ok(mut lim) = limitador_limpeza.lock() {
+                lim.limpar_expirados(Instant::now());
+            }
+        }
+    });
+
+    // Sem intents extras e sem cache
+    let mut shard = Shard::new(ShardId::ONE, token, Intents::empty());
+    let mut comando_registrado = false;
+    let flags = EventTypeFlags::READY | EventTypeFlags::INTERACTION_CREATE;
+
+    eprintln!("Bot iniciado (single-thread, Intents::empty(), sem cache).");
+
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                eprintln!("Sinal de encerramento recebido. Parando bot...");
+                break;
+            }
+            item = shard.next_event(flags) => {
+                let Some(item) = item else {
+                    break;
+                };
+                let event = match item {
+                    Ok(ev) => ev,
+                    Err(err) => {
+                        eprintln!("aviso no gateway: {err}");
+                        continue;
+                    }
+                };
+
+                match event {
+                    Event::Ready(ready) => {
+                        eprintln!(
+                            "Conectado como {} (app_id={}).",
+                            ready.user.name, ready.application.id
+                        );
+                        if !comando_registrado {
+                            if let Err(e) = registrar_comando_otimizar(
+                                &http,
+                                ready.application.id,
+                                config.bot.guild_id,
+                            )
+                            .await
+                            {
+                                eprintln!("erro ao registrar /otimizar: {e}");
+                            } else {
+                                comando_registrado = true;
+                                eprintln!("Comando /otimizar registrado.");
+                            }
+                        }
+                    }
+                    Event::InteractionCreate(interacao) => {
+                        let http_i = Arc::clone(&http);
+                        let cfg_i = Arc::clone(&config);
+                        let tx_i = tx_fila.clone();
+                        let lim_i = Arc::clone(&limitador);
+                        let cont_i = Arc::clone(&contador_fila);
+                        tokio::spawn(async move {
+                            tratar_interacao(http_i, cfg_i, tx_i, lim_i, cont_i, interacao.0).await;
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn registrar_comando_otimizar(
+    http: &HttpClient,
+    app_id: Id<ApplicationMarker>,
+    guild_id: u64,
+) -> Result<(), String> {
+    let opcoes = vec![
+        CommandOption {
+            autocomplete: None,
+            channel_types: None,
+            choices: None,
+            description: "Arquivo .mcaddon ou .mcpack para otimizar".to_string(),
+            description_localizations: None,
+            file_types: Some(vec![".mcaddon".to_string(), ".mcpack".to_string()]),
+            kind: CommandOptionType::Attachment,
+            max_length: None,
+            max_value: None,
+            min_length: None,
+            min_value: None,
+            name: "arquivo".to_string(),
+            name_localizations: None,
+            options: None,
+            required: Some(true),
+        },
+        CommandOption {
+            autocomplete: None,
+            channel_types: None,
+            choices: Some(vec![
+                CommandOptionChoice {
+                    name: "Compatível (sem .brarchive)".to_string(),
+                    name_localizations: None,
+                    value: CommandOptionChoiceValue::String("compativel".to_string()),
+                },
+                CommandOptionChoice {
+                    name: "Menor, para 1.26.40+ (.brarchive na Etapa 2)".to_string(),
+                    name_localizations: None,
+                    value: CommandOptionChoiceValue::String("1.26.40+".to_string()),
+                },
+            ]),
+            description: "Escolha a compatibilidade desejada".to_string(),
+            description_localizations: None,
+            file_types: None,
+            kind: CommandOptionType::String,
+            max_length: None,
+            max_value: None,
+            min_length: None,
+            min_value: None,
+            name: "compatibilidade".to_string(),
+            name_localizations: None,
+            options: None,
+            required: Some(true),
+        },
+        CommandOption {
+            autocomplete: None,
+            channel_types: None,
+            choices: None,
+            description: "Confirmo que sou o autor ou tenho permissão para otimizar este addon"
+                .to_string(),
+            description_localizations: None,
+            file_types: None,
+            kind: CommandOptionType::Boolean,
+            max_length: None,
+            max_value: None,
+            min_length: None,
+            min_value: None,
+            name: "confirmo_permissao".to_string(),
+            name_localizations: None,
+            options: None,
+            required: Some(true),
+        },
+    ];
+
+    let client = http.interaction(app_id);
+    if guild_id > 0 {
+        client
+            .create_guild_command(Id::<GuildMarker>::new(guild_id))
+            .chat_input(
+                "otimizar",
+                "Otimiza um addon Bedrock sem perda (Etapa 1: JSON, PNG e zip).",
+            )
+            .command_options(&opcoes)
+            .await
+            .map_err(|e| e.to_string())?;
+    } else {
+        client
+            .create_global_command()
+            .chat_input(
+                "otimizar",
+                "Otimiza um addon Bedrock sem perda (Etapa 1: JSON, PNG e zip).",
+            )
+            .command_options(&opcoes)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+async fn responder_texto_imediato(
+    http: &HttpClient,
+    interaction: &Interaction,
+    texto: String,
+    efemera: bool,
+) {
+    let flags = if efemera {
+        Some(twilight_model::channel::message::MessageFlags::EPHEMERAL)
+    } else {
+        None
+    };
+    let resp = InteractionResponse {
+        kind: InteractionResponseType::ChannelMessageWithSource,
+        data: Some(InteractionResponseData {
+            allowed_mentions: Some(AllowedMentions::default()),
+            content: Some(truncar_texto(&texto, MAX_CONTEUDO_DISCORD)),
+            flags,
+            ..Default::default()
+        }),
+    };
+    let _ = http
+        .interaction(interaction.application_id)
+        .create_response(interaction.id, &interaction.token, &resp)
+        .await;
+}
+
+async fn tratar_interacao(
+    http: Arc<HttpClient>,
+    config: Arc<Config>,
+    tx_fila: mpsc::Sender<TrabalhoFila>,
+    limitador: Arc<Mutex<LimitadorTaxa>>,
+    contador_fila: Arc<Mutex<ContadorFila>>,
+    interaction: Interaction,
+) {
+    let recebido_em = Instant::now();
+    let Some(InteractionData::ApplicationCommand(cmd)) = &interaction.data else {
+        return;
+    };
+    if cmd.name != "otimizar" {
+        return;
+    }
+
+    let mut arquivo_id = None;
+    let mut compat = Compatibilidade::Compativel;
+    let mut confirmo_permissao = false;
+
+    for opt in &cmd.options {
+        match (opt.name.as_str(), &opt.value) {
+            ("arquivo", CommandOptionValue::Attachment(id)) => arquivo_id = Some(*id),
+            ("compatibilidade", CommandOptionValue::String(s)) => {
+                compat = if s == "1.26.40+" {
+                    Compatibilidade::Min12640
+                } else {
+                    Compatibilidade::Compativel
+                };
+            }
+            ("confirmo_permissao", CommandOptionValue::Boolean(b)) => confirmo_permissao = *b,
+            _ => {}
+        }
+    }
+
+    if !confirmo_permissao {
+        responder_texto_imediato(
+            &http,
+            &interaction,
+            "É necessário confirmar (`confirmo_permissao = True`) que você é o autor ou tem permissão para otimizar este addon.".to_string(),
+            true,
+        )
+        .await;
+        return;
+    }
+
+    let Some(anexo_id) = arquivo_id else {
+        responder_texto_imediato(
+            &http,
+            &interaction,
+            "Anexe um arquivo `.mcaddon` ou `.mcpack`.".to_string(),
+            true,
+        )
+        .await;
+        return;
+    };
+
+    let Some(anexo) = cmd
+        .resolved
+        .as_ref()
+        .and_then(|r| r.attachments.get(&anexo_id))
+    else {
+        responder_texto_imediato(
+            &http,
+            &interaction,
+            "Não foi possível localizar o anexo enviado.".to_string(),
+            true,
+        )
+        .await;
+        return;
+    };
+
+    let limite_efetivo = interaction
+        .attachment_size_limit
+        .min(config.limites.max_upload_bytes);
+    if anexo.size > limite_efetivo {
+        responder_texto_imediato(
+            &http,
+            &interaction,
+            format!(
+                "Arquivo grande demais ({} > limite de {}).",
+                formatar_bytes(anexo.size),
+                formatar_bytes(limite_efetivo)
+            ),
+            true,
+        )
+        .await;
+        return;
+    }
+
+    // Valida URL antes mesmo de enfileirar ou responder positivamente
+    if let Err(e) = download::validar_url_anexo_discord(&anexo.url) {
+        responder_texto_imediato(&http, &interaction, format!("Anexo recusado: {e}"), true).await;
+        return;
+    }
+
+    let user_id = interaction
+        .member
+        .as_ref()
+        .and_then(|m| m.user.as_ref())
+        .or(interaction.user.as_ref())
+        .map(|u| u.id.get())
+        .unwrap_or(0);
+    let guild_id = interaction.guild_id.map(|g| g.get());
+
+    let erro_limite = limitador.lock().ok().and_then(|mut lim| {
+        lim.tentar_registrar(user_id, guild_id, Instant::now())
+            .err()
+    });
+    if let Some(msg) = erro_limite {
+        responder_texto_imediato(&http, &interaction, msg, true).await;
+        return;
+    }
+
+    let posicao = match contador_fila.lock() {
+        Ok(mut c) => c.enfileirar(),
+        Err(_) => 1,
+    };
+
+    let nome_seguro = escapar_discord(&anexo.filename);
+    // Resposta imediata (meta < 3 s)
+    responder_texto_imediato(
+        &http,
+        &interaction,
+        format!(
+            "Recebido `{nome_seguro}` ({}). Posição na fila: **#{posicao}**.\nO bot processa um addon por vez e apaga tudo ao terminar.",
+            formatar_bytes(anexo.size)
+        ),
+        false,
+    )
+    .await;
+
+    let trabalho = match TrabalhoTemp::criar(&config.caminhos.dir_temporario) {
+        Ok(t) => t,
+        Err(e) => {
+            if let Ok(mut c) = contador_fila.lock() {
+                c.concluir();
+            }
+            enviar_erro_final(&http, &interaction, recebido_em, &e).await;
+            return;
+        }
+    };
+
+    let ext = if anexo.filename.to_ascii_lowercase().ends_with(".mcpack") {
+        "mcpack"
+    } else {
+        "mcaddon"
+    };
+    let arquivo_entrada = trabalho.dir.join(format!("entrada.{ext}"));
+
+    // Baixa o anexo logo ao receber (links do Discord expiram)
+    if let Err(e) =
+        download::baixar_anexo_para_disco(&anexo.url, &arquivo_entrada, limite_efetivo).await
+    {
+        if let Ok(mut c) = contador_fila.lock() {
+            c.concluir();
+        }
+        enviar_erro_final(&http, &interaction, recebido_em, &e).await;
+        return;
+    }
+
+    let job = TrabalhoFila {
+        trabalho,
+        arquivo_entrada,
+        nome_entrada: anexo.filename.clone(),
+        compatibilidade: compat,
+        recebido_em,
+        interaction_token: interaction.token,
+        application_id: interaction.application_id,
+        channel_id: interaction.channel.as_ref().map(|c| c.id),
+        attachment_size_limit: interaction.attachment_size_limit,
+    };
+
+    if tx_fila.send(job).await.is_err()
+        && let Ok(mut c) = contador_fila.lock()
+    {
+        c.concluir();
+    }
+}
+
+async fn processar_trabalho_fila(
+    http: &HttpClient,
+    config: &Config,
+    config_path: Option<&std::path::Path>,
+    job: TrabalhoFila,
+) {
+    let ext = job
+        .arquivo_entrada
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("mcaddon");
+    let arquivo_saida = job.trabalho.dir.join(format!("saida.{ext}"));
+
+    let res = executar_isolado(
+        config,
+        config_path,
+        &job.trabalho.dir,
+        &job.arquivo_entrada,
+        &arquivo_saida,
+        job.compatibilidade,
+    )
+    .await;
+
+    match res {
+        Ok(mut rel) => {
+            rel.nome_entrada = job.nome_entrada.clone();
+            let resumo = truncar_texto(&renderizar_resumo_discord(&rel), MAX_CONTEUDO_DISCORD);
+            let md = renderizar_markdown(&rel).into_bytes();
+            let nome_base = sanitizar_nome_saida(&job.nome_entrada, ext);
+            let nome_md = format!("{nome_base}.relatorio.md");
+            let nome_addon = format!("{nome_base}.otimizado.{ext}");
+
+            let addon_bytes_opt = match tokio::fs::read(&arquivo_saida).await {
+                Ok(b) if (b.len() as u64) <= job.attachment_size_limit => Some(b),
+                Ok(b) => {
+                    let aviso = format!(
+                        "{resumo}\n\n> O arquivo otimizado ({}) excede o limite de anexo do Discord ({}) e não pôde ser anexado.",
+                        formatar_bytes(b.len() as u64),
+                        formatar_bytes(job.attachment_size_limit)
+                    );
+                    enviar_mensagem_ou_followup(
+                        http,
+                        job.application_id,
+                        &job.interaction_token,
+                        job.channel_id,
+                        job.recebido_em,
+                        &truncar_texto(&aviso, MAX_CONTEUDO_DISCORD),
+                        vec![Attachment::from_bytes(nome_md, md, 1)],
+                    )
+                    .await;
+                    return;
+                }
+                Err(_) => None,
+            };
+
+            let Some(addon_bytes) = addon_bytes_opt else {
+                enviar_mensagem_ou_followup(
+                    http,
+                    job.application_id,
+                    &job.interaction_token,
+                    job.channel_id,
+                    job.recebido_em,
+                    &resumo,
+                    vec![Attachment::from_bytes(nome_md, md, 1)],
+                )
+                .await;
+                return;
+            };
+
+            let soma_anexos = addon_bytes.len() as u64 + md.len() as u64;
+            if soma_anexos + 16_384 <= config.bot.limite_requisicao_discord_bytes {
+                enviar_mensagem_ou_followup(
+                    http,
+                    job.application_id,
+                    &job.interaction_token,
+                    job.channel_id,
+                    job.recebido_em,
+                    &resumo,
+                    vec![
+                        Attachment::from_bytes(nome_addon, addon_bytes, 1),
+                        Attachment::from_bytes(nome_md, md, 2),
+                    ],
+                )
+                .await;
+            } else {
+                // Respeita limite de 25 MiB por requisicao enviando separado
+                enviar_mensagem_ou_followup(
+                    http,
+                    job.application_id,
+                    &job.interaction_token,
+                    job.channel_id,
+                    job.recebido_em,
+                    &resumo,
+                    vec![Attachment::from_bytes(nome_md, md, 1)],
+                )
+                .await;
+                enviar_mensagem_ou_followup(
+                    http,
+                    job.application_id,
+                    &job.interaction_token,
+                    job.channel_id,
+                    job.recebido_em,
+                    "Arquivo otimizado enviado em mensagem separada para respeitar o limite de 25 MiB do Discord.",
+                    vec![Attachment::from_bytes(nome_addon, addon_bytes, 1)],
+                )
+                .await;
+            }
+        }
+        Err(msg) => {
+            let texto = format!(
+                "Não foi possível otimizar `{}`:\n```\n{}\n```",
+                escapar_discord(&job.nome_entrada),
+                escapar_discord(&msg)
+            );
+            enviar_mensagem_ou_followup(
+                http,
+                job.application_id,
+                &job.interaction_token,
+                job.channel_id,
+                job.recebido_em,
+                &truncar_texto(&texto, MAX_CONTEUDO_DISCORD),
+                Vec::new(),
+            )
+            .await;
+        }
+    }
+    // `job.trabalho` e descartado aqui -> pasta temporaria removida imediatamente
+}
+
+async fn enviar_erro_final(
+    http: &HttpClient,
+    interaction: &Interaction,
+    recebido_em: Instant,
+    erro: &str,
+) {
+    let texto = format!("Falha ao processar pedido: {}", escapar_discord(erro));
+    enviar_mensagem_ou_followup(
+        http,
+        interaction.application_id,
+        &interaction.token,
+        interaction.channel.as_ref().map(|c| c.id),
+        recebido_em,
+        &truncar_texto(&texto, MAX_CONTEUDO_DISCORD),
+        Vec::new(),
+    )
+    .await;
+}
+
+async fn enviar_mensagem_ou_followup(
+    http: &HttpClient,
+    app_id: Id<ApplicationMarker>,
+    token: &str,
+    channel_id: Option<Id<ChannelMarker>>,
+    recebido_em: Instant,
+    conteudo: &str,
+    anexos: Vec<Attachment>,
+) {
+    let sem_mencoes = AllowedMentions::default();
+
+    // Token da interacao expira em 15 min: usa fallback por canal apos 14 min
+    if recebido_em.elapsed() < LIMITE_TOKEN_INTERACAO {
+        let client = http.interaction(app_id);
+        let req = client
+            .create_followup(token)
+            .content(conteudo)
+            .allowed_mentions(Some(&sem_mencoes))
+            .attachments(&anexos);
+        if req.await.is_ok() {
+            return;
+        }
+    }
+
+    if let Some(cid) = channel_id {
+        let _ = http
+            .create_message(cid)
+            .content(conteudo)
+            .allowed_mentions(Some(&sem_mencoes))
+            .attachments(&anexos)
+            .await;
+    }
+}
+
+fn sanitizar_nome_saida(nome: &str, ext: &str) -> String {
+    let sem_ext = nome
+        .rsplit_once('.')
+        .map(|(a, _)| a)
+        .unwrap_or(nome)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect::<String>();
+    if sem_ext.is_empty() {
+        format!("addon_{ext}")
+    } else {
+        sem_ext
+    }
+}
+
+fn truncar_texto(texto: &str, max_chars: usize) -> String {
+    if texto.chars().count() <= max_chars {
+        return texto.to_string();
+    }
+    let mut out: String = texto.chars().take(max_chars.saturating_sub(3)).collect();
+    out.push_str("...");
+    out
+}

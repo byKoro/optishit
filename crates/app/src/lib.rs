@@ -1,0 +1,6 @@
+//! Biblioteca do aplicativo (permite testes diretos de config, fila, executor e validacoes do bot).
+
+pub mod bot;
+pub mod config;
+pub mod executor;
+pub mod fila;
