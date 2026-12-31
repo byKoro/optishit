@@ -927,6 +927,8 @@ name = "servidor"
 version = "0.1.0"
 dependencies = [
  "nucleo",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
