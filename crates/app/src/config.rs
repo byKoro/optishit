@@ -176,7 +176,9 @@ impl Config {
                 let conteudo = fs::read_to_string(p).map_err(|e| {
                     ErroConfig(format!("não foi possível ler '{}': {e}", p.display()))
                 })?;
-                Self::parsear_toml(&conteudo)
+                let mut cfg = Self::parsear_toml(&conteudo)?;
+                cfg.normalizar_caminhos_relativos();
+                Ok(cfg)
             }
             None => Ok(Self::default()),
         }
@@ -502,4 +504,75 @@ fn detectar_ffmpeg_windows() -> Option<PathBuf> {
         }
     }
     None
+}
+
+impl Config {
+    fn normalizar_caminhos_relativos(&mut self) {
+        let Ok(cwd) = std::env::current_dir() else {
+            return;
+        };
+
+        let resolver_dir = |p: &mut PathBuf| {
+            if !p.as_os_str().is_empty() && p.is_relative() {
+                let abs = cwd.join(&*p);
+                *p = fs::canonicalize(&abs).unwrap_or(abs);
+            }
+        };
+
+        let resolver_bin = |p: &mut PathBuf| {
+            if !p.as_os_str().is_empty() && p.is_relative() && p.components().count() > 1 {
+                let abs = cwd.join(&*p);
+                *p = fs::canonicalize(&abs).unwrap_or(abs);
+            }
+        };
+
+        resolver_dir(&mut self.caminhos.dir_temporario);
+        resolver_dir(&mut self.caminhos.pack_medicao);
+        resolver_dir(&mut self.caminhos.pack_medicao_desempenho);
+        resolver_dir(&mut self.caminhos.dir_cache_base);
+        if let Some(bds) = &mut self.caminhos.bds_dir {
+            resolver_dir(bds);
+        }
+
+        resolver_bin(&mut self.caminhos.sete_zip);
+        resolver_bin(&mut self.caminhos.bwrap);
+        resolver_bin(&mut self.caminhos.esbuild);
+        resolver_bin(&mut self.caminhos.ffmpeg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carregar_normaliza_caminhos_relativos_com_pasta_e_preserva_nome_simples() {
+        let base = std::env::temp_dir().join(format!(
+            "optishit-cfg-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&base).expect("criar tmp cfg");
+        let cfg_path = base.join("teste.toml");
+        fs::write(
+            &cfg_path,
+            "[caminhos]\nsete_zip = \"./bin/7zz\"\nbds_dir = \"./bds\"\nffmpeg = \"ffmpeg\"\n",
+        )
+        .expect("gravar toml");
+
+        let cfg = Config::carregar(Some(&cfg_path)).expect("carregar cfg");
+        let _ = fs::remove_dir_all(&base);
+
+        assert!(cfg.caminhos.sete_zip.is_absolute());
+        assert!(
+            cfg.caminhos.sete_zip.ends_with("bin/7zz")
+                || cfg.caminhos.sete_zip.ends_with(r"bin\7zz")
+        );
+        let bds = cfg.caminhos.bds_dir.expect("bds_dir definido");
+        assert!(bds.is_absolute());
+        assert_eq!(cfg.caminhos.ffmpeg, PathBuf::from("ffmpeg"));
+    }
 }

@@ -2,6 +2,7 @@
 set -eu
 
 echo "[discloud-build] Ambiente:"
+uname -a || true
 rustc --version
 cargo --version
 
@@ -39,6 +40,35 @@ if [ ! -x ./bin/esbuild ]; then
     fi
 fi
 
+# Baixa o Bedrock Dedicated Server oficial Linux (somente se ACCEPT_MOJANG_EULA=true)
+if [ "${ACCEPT_MOJANG_EULA:-}" = "true" ] && [ ! -x ./bds/bedrock_server ]; then
+    BDS_URL="${BDS_DOWNLOAD_URL:-}"
+    if [ -z "$BDS_URL" ]; then
+        echo "[discloud-build] Consultando link oficial do Bedrock Dedicated Server (Linux)..."
+        LINKS_JSON=$(curl -fsSL -A "Mozilla/5.0" "https://net-secondary.web.minecraft-services.net/api/v1.0/download/links")
+        BDS_URL=$(printf '%s' "$LINKS_JSON" | grep -o '"downloadType":"serverBedrockLinux","downloadUrl":"[^"]*"' | sed 's/.*"downloadUrl":"\([^"]*\)".*/\1/')
+    fi
+    case "$BDS_URL" in
+        https://www.minecraft.net/bedrockdedicatedserver/bin-linux/*.zip) ;;
+        *)
+            echo "[discloud-build] ERRO: URL do BDS invalida ou nao oficial: '$BDS_URL'" >&2
+            exit 1
+            ;;
+    esac
+    echo "[discloud-build] Baixando BDS oficial Linux: $BDS_URL"
+    tmpbds=$(mktemp -d)
+    curl -fsSL -A "Mozilla/5.0" "$BDS_URL" -o "$tmpbds/bds.zip"
+    mkdir -p ./bds
+    ./bin/7zz x -y -o./bds "$tmpbds/bds.zip" >/dev/null
+    chmod +x ./bds/bedrock_server
+    rm -rf "$tmpbds"
+    echo "[discloud-build] BDS extraido em ./bds. Verificando bibliotecas compartilhadas:"
+    ldd ./bds/bedrock_server || true
+fi
+
 echo "[discloud-build] Compilando bot-otimizador (release)..."
 CARGO_BUILD_JOBS=2 cargo build --release --bin bot-otimizador
+cp ./target/release/bot-otimizador ./bin/bot-otimizador
+chmod +x ./bin/bot-otimizador
+rm -rf ./target
 echo "[discloud-build] Concluido."

@@ -165,6 +165,9 @@ pub fn preparar_instancia_bds_com_opcoes(
     max_prof_json: usize,
     opcoes: OpcoesMundoBds<'_>,
 ) -> Result<PreparacaoBds, String> {
+    let bds_dir = fs::canonicalize(bds_dir).unwrap_or_else(|_| bds_dir.to_path_buf());
+    let bds_dir = bds_dir.as_path();
+
     let exe_orig = localizar_executavel_bds(bds_dir).ok_or_else(|| {
         format!(
             "executável do Bedrock Dedicated Server não encontrado em '{}'",
@@ -174,6 +177,8 @@ pub fn preparar_instancia_bds_com_opcoes(
 
     fs::create_dir_all(dir_exec)
         .map_err(|e| format!("falha ao criar pasta da instância BDS: {e}"))?;
+    let dir_exec = fs::canonicalize(dir_exec).unwrap_or_else(|_| dir_exec.to_path_buf());
+    let dir_exec = dir_exec.as_path();
     let home_dir = dir_exec.join("user_home");
     fs::create_dir_all(home_dir.join("Minecraft Bedrock Server").join("logs"))
         .map_err(|e| format!("falha ao criar user_home: {e}"))?;
@@ -400,8 +405,9 @@ fn reservar_portas_loopback() -> (u16, u16) {
 fn vincular_arquivo_somente_leitura(src: &Path, dst: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(src, dst)
-            .map_err(|e| format!("falha ao criar symlink para '{}': {e}", src.display()))
+        let src_abs = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+        std::os::unix::fs::symlink(&src_abs, dst)
+            .map_err(|e| format!("falha ao criar symlink para '{}': {e}", src_abs.display()))
     }
     #[cfg(not(unix))]
     {
@@ -430,7 +436,8 @@ fn vincular_diretorio_somente_leitura(src: &Path, dst: &Path) -> Result<(), Stri
     }
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(src, dst)
-            .map_err(|e| format!("falha ao criar symlink para '{}': {e}", src.display()))
+        let src_abs = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+        std::os::unix::fs::symlink(&src_abs, dst)
+            .map_err(|e| format!("falha ao criar symlink para '{}': {e}", src_abs.display()))
     }
 }

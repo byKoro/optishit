@@ -6,7 +6,9 @@ sete_zip = "./bin/7zz"
 # Vazio apenas em container PaaS (ex.: Discloud). Em VPS Ubuntu x86-64, use bwrap = "bwrap".
 bwrap = ""
 dir_temporario = "./tmp"
-bds_dir = ""
+# Ativa automaticamente somente quando ./bds/bedrock_server estiver instalado (via ACCEPT_MOJANG_EULA=true).
+# Caso contrario, o bot continua normalmente sem BDS.
+bds_dir = "./bds"
 pack_medicao = "pack_medicao/registro"
 pack_medicao_desempenho = "pack_medicao/desempenho"
 dir_cache_base = "./tmp_cache_base"

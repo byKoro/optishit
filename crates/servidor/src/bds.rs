@@ -286,6 +286,11 @@ fn rodar_processo_bds(
         .env("USERPROFILE", home_dir)
         .env("HOME", home_dir);
 
+    #[cfg(target_os = "linux")]
+    cmd.env("LD_LIBRARY_PATH", inst_dir)
+        .env("XDG_DATA_HOME", home_dir)
+        .env("XDG_CONFIG_HOME", home_dir);
+
     #[cfg(windows)]
     if let Ok(sr) = std::env::var("SYSTEMROOT") {
         cmd.env("SYSTEMROOT", sr);
@@ -473,6 +478,12 @@ fn rodar_processo_bds(
                     .join("Minecraft Bedrock Server")
                     .join("logs")
                     .join("profiles"),
+                home_dir
+                    .join(".local")
+                    .join("share")
+                    .join("Minecraft Bedrock Server")
+                    .join("logs")
+                    .join("profiles"),
             ],
             "cpuprofile",
         )
@@ -492,6 +503,12 @@ fn rodar_processo_bds(
             &[
                 inst_dir.join("logs").join("diagnostics"),
                 home_dir
+                    .join("Minecraft Bedrock Server")
+                    .join("logs")
+                    .join("diagnostics"),
+                home_dir
+                    .join(".local")
+                    .join("share")
                     .join("Minecraft Bedrock Server")
                     .join("logs")
                     .join("diagnostics"),

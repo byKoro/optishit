@@ -232,6 +232,10 @@ pub fn construir_comando_executor(params: &ParametrosExecutor<'_>) -> Command {
 
     // Limpa totalmente o ambiente para garantir que DISCORD_TOKEN nunca chegue ao executor
     cmd.env_clear();
+    #[cfg(unix)]
+    {
+        cmd.env("PATH", "/usr/local/bin:/usr/bin:/bin");
+    }
     #[cfg(windows)]
     {
         for var in ["SYSTEMROOT", "WINDIR", "TEMP", "TMP"] {

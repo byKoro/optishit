@@ -330,6 +330,11 @@ fn executar_pack_optimizer(
     bwrap: Option<&Path>,
     timeout_seg: u64,
 ) -> Result<(), String> {
+    let bds_exe = fs::canonicalize(bds_exe).unwrap_or_else(|_| bds_exe.to_path_buf());
+    let bds_dir = fs::canonicalize(bds_dir).unwrap_or_else(|_| bds_dir.to_path_buf());
+    let work_dir = fs::canonicalize(work_dir).unwrap_or_else(|_| work_dir.to_path_buf());
+    let home_dir = fs::canonicalize(home_dir).unwrap_or_else(|_| home_dir.to_path_buf());
+    let cfg_path = fs::canonicalize(cfg_path).unwrap_or_else(|_| cfg_path.to_path_buf());
     let arg_cfg = format!("PackOptimizerConfigPath={}", cfg_path.display());
 
     #[cfg(target_os = "linux")]
@@ -352,28 +357,28 @@ fn executar_pack_optimizer(
             "/tmp",
             "--ro-bind",
         ])
-        .arg(bds_dir)
-        .arg(bds_dir)
+        .arg(&bds_dir)
+        .arg(&bds_dir)
         .arg("--bind")
-        .arg(work_dir)
-        .arg(work_dir)
+        .arg(&work_dir)
+        .arg(&work_dir)
         .arg("--chdir")
-        .arg(bds_dir)
+        .arg(&bds_dir)
         .arg("--")
-        .arg(bds_exe)
+        .arg(&bds_exe)
         .arg(&arg_cfg);
         c
     } else {
-        let mut c = Command::new(bds_exe);
-        c.current_dir(bds_dir).arg(&arg_cfg);
+        let mut c = Command::new(&bds_exe);
+        c.current_dir(&bds_dir).arg(&arg_cfg);
         c
     };
 
     #[cfg(not(target_os = "linux"))]
     let mut cmd = {
         let _ = (work_dir, bwrap);
-        let mut c = Command::new(bds_exe);
-        c.current_dir(bds_dir).arg(&arg_cfg);
+        let mut c = Command::new(&bds_exe);
+        c.current_dir(&bds_dir).arg(&arg_cfg);
         c
     };
 
@@ -381,10 +386,15 @@ fn executar_pack_optimizer(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .env_clear()
-        .env("APPDATA", home_dir)
-        .env("LOCALAPPDATA", home_dir)
-        .env("USERPROFILE", home_dir)
-        .env("HOME", home_dir);
+        .env("APPDATA", &home_dir)
+        .env("LOCALAPPDATA", &home_dir)
+        .env("USERPROFILE", &home_dir)
+        .env("HOME", &home_dir);
+
+    #[cfg(target_os = "linux")]
+    cmd.env("LD_LIBRARY_PATH", &bds_dir)
+        .env("XDG_DATA_HOME", &home_dir)
+        .env("XDG_CONFIG_HOME", &home_dir);
 
     #[cfg(windows)]
     if let Ok(sr) = std::env::var("SYSTEMROOT") {
