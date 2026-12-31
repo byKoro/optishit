@@ -1,0 +1,41 @@
+# Configuracao de exemplo do bot otimizador de addons Minecraft Bedrock.
+# Copie para config.toml e ajuste os caminhos. Nunca coloque tokens aqui:
+# o token do Discord e lido apenas da variavel de ambiente DISCORD_TOKEN.
+
+[caminhos]
+# No Linux: "7zz". No Windows local: caminho para 7z.exe
+# Ex.: "C:\\Users\\Usuario\\AppData\\Local\\Programs\\Prime Files\\7z.exe"
+sete_zip = "7zz"
+# Isolamento no Linux (nao usado no Windows de desenvolvimento)
+bwrap = "bwrap"
+# Diretorio base para pastas descartaveis de trabalho
+dir_temporario = "/tmp/bot-otimizador"
+
+[limites]
+# 50 MB (teto maximo mesmo se o Discord permitir mais)
+max_upload_bytes = 52428800
+# 300 MB descompactados
+max_bytes_descompactados = 314572800
+# Maximo de arquivos dentro do pacote
+max_arquivos = 20000
+# 50 MB por arquivo individual
+max_bytes_por_arquivo = 52428800
+# Razao maxima de compressao contra bomba de zip (100:1)
+max_proporcao_zip = 100
+# Profundidade maxima de .mcpack dentro de .mcaddon
+max_profundidade_mcpack = 1
+# Dimensoes maximas de imagem antes de decodificar
+max_largura_imagem = 8192
+max_altura_imagem = 8192
+# Profundidade maxima de aninhamento JSON
+max_profundidade_json = 64
+# Tempo limite de /otimizar em segundos (10 min)
+timeout_otimizar_seg = 600
+
+[bot]
+# 0 = comandos globais; >0 = registra apenas neste servidor
+guild_id = 0
+max_trabalhos_usuario_hora = 5
+max_trabalhos_servidor_hora = 30
+# Margem de seguranca abaixo de 25 MiB (24 MiB)
+limite_requisicao_discord_bytes = 25165824

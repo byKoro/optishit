@@ -1,0 +1,8 @@
+/target/
+/config.toml
+*.local.toml
+.env
+/tmp/
+/bds/
+/saida/
+**/*.rs.bk

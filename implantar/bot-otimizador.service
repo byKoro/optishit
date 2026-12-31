@@ -1,0 +1,32 @@
+[Unit]
+Description=Bot Otimizador de Addons Minecraft Bedrock
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bot-otimizador
+Group=bot-otimizador
+WorkingDirectory=/opt/bot-otimizador
+EnvironmentFile=/etc/bot-otimizador/env
+ExecStart=/opt/bot-otimizador/bot-otimizador bot --config /etc/bot-otimizador/config.toml
+Restart=on-failure
+RestartSec=5
+
+# Limites recomendados para maquina Ubuntu x86-64 com 2 GB de RAM
+MemoryMax=1200M
+MemorySwapMax=256M
+CPUQuota=180%
+TasksMax=128
+
+# Endurecimento basico
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/bot-otimizador/tmp
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
