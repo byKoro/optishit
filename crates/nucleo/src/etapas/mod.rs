@@ -1,9 +1,10 @@
-//! Etapas de otimizacao (JSON, PNG sem perda, .brarchive e scripts).
+//! Etapas de otimizacao (JSON, PNG sem perda, .brarchive, scripts e opcoes com perda).
 
 pub mod brarchive;
 pub mod json;
+pub mod perda;
 pub mod png;
 pub mod scripts;
 
 pub use json::EtapaJson;
-pub use png::EtapaPng;
+pub use png::{EtapaPng, EtapaPngComOpcoes};

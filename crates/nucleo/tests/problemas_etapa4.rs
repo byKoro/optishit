@@ -266,6 +266,8 @@ fn analisar_desempenho_medido_e_renderizacao_etapa4() {
         problemas: probs,
         teste_servidor: None,
         desempenho: Some(d),
+        opcoes_perda: Default::default(),
+        amostras_perda: Vec::new(),
         resumo_ia: None,
         aviso_obrigatorio: AVISO_OBRIGATORIO.to_string(),
     };

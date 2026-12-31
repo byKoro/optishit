@@ -19,7 +19,22 @@ use crate::{
 
 pub struct EtapaPng;
 
+/// Variante de recompressao PNG sem perda com suporte ao modo `maximo` (Etapa 5).
+pub struct EtapaPngComOpcoes {
+    pub maximo: bool,
+}
+
 impl EtapaOtimizacao for EtapaPng {
+    fn nome(&self) -> &'static str {
+        "png_sem_perda"
+    }
+
+    fn executar(&self, ctx: &mut ContextoEtapa<'_>) -> Result<ResultadoEtapa, ErroNucleo> {
+        EtapaPngComOpcoes { maximo: false }.executar(ctx)
+    }
+}
+
+impl EtapaOtimizacao for EtapaPngComOpcoes {
     fn nome(&self) -> &'static str {
         "png_sem_perda"
     }
@@ -33,8 +48,12 @@ impl EtapaOtimizacao for EtapaPng {
         let mut observacoes = Vec::new();
         let mut modificados_caminhos = Vec::new();
 
-        // Preset equilibrado, sem perda, sem Zopfli e preservando TODOS os metadados e RGB oculto.
-        let mut opts = Options::from_preset(4);
+        // Sem perda, sem Zopfli e preservando TODOS os metadados e RGB oculto.
+        let mut opts = if self.maximo {
+            Options::max_compression()
+        } else {
+            Options::from_preset(4)
+        };
         opts.optimize_alpha = false;
         opts.strip = StripChunks::None;
 
@@ -208,7 +227,7 @@ impl EtapaOtimizacao for EtapaPng {
     }
 }
 
-fn inspecionar_cabecalho_png(
+pub(crate) fn inspecionar_cabecalho_png(
     caminho: &Path,
     limites: &crate::Limites,
 ) -> Result<Option<String>, String> {

@@ -47,6 +47,21 @@ impl Default for Limites {
     }
 }
 
+/// Opcoes explicitas da Etapa 5 (somente ativadas a pedido do usuario).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpcoesPerda {
+    pub paleta_256: bool,
+    pub icone_128: bool,
+    pub audio_ogg_mono: bool,
+    pub modo_maximo: bool,
+}
+
+impl OpcoesPerda {
+    pub fn tem_alguma_perda(self) -> bool {
+        self.paleta_256 || self.icone_128 || self.audio_ogg_mono
+    }
+}
+
 /// Modo de compatibilidade escolhido pelo usuario.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -408,6 +423,8 @@ pub fn executar_pipeline_etapa1(
         problemas,
         teste_servidor: None,
         desempenho: None,
+        opcoes_perda: OpcoesPerda::default(),
+        amostras_perda: Vec::new(),
         resumo_ia: None,
         aviso_obrigatorio: AVISO_OBRIGATORIO.to_string(),
     })

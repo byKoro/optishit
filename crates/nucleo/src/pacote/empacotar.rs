@@ -19,6 +19,28 @@ pub fn empacotar_e_verificar(
     pasta_temp_base: &Path,
     limites: &Limites,
 ) -> Result<u64, ErroNucleo> {
+    empacotar_e_verificar_com_opcoes(
+        pasta_staging,
+        estrutura,
+        saida,
+        sete_zip,
+        pasta_temp_base,
+        limites,
+        false,
+    )
+}
+
+/// Empacota `pasta_staging` em `saida` com Deflate nivel 9 (ou `-mfb=258 -mpass=15` no modo `maximo`),
+/// sempre em single-thread (`-mmt=off`), e reabre comparando byte a byte.
+pub fn empacotar_e_verificar_com_opcoes(
+    pasta_staging: &Path,
+    estrutura: &EstruturaPacote,
+    saida: &Path,
+    sete_zip: &Path,
+    pasta_temp_base: &Path,
+    limites: &Limites,
+    maximo: bool,
+) -> Result<u64, ErroNucleo> {
     let saida_abs = if saida.is_absolute() {
         saida.to_path_buf()
     } else {
@@ -37,7 +59,7 @@ pub fn empacotar_e_verificar(
 
     match estrutura {
         EstruturaPacote::McpackUnico | EstruturaPacote::McaddonPastas { .. } => {
-            executar_7z_deflate(sete_zip, pasta_staging, &saida_abs)?;
+            executar_7z_deflate(sete_zip, pasta_staging, &saida_abs, maximo)?;
         }
         EstruturaPacote::McaddonComMcpacks { subpacks } => {
             let repack_dir = criar_pasta_trabalho_interna(pasta_temp_base, "repack")?;
@@ -55,10 +77,10 @@ pub fn empacotar_e_verificar(
                     fs::create_dir_all(pai)
                         .map_err(|e| ErroNucleo::io(pai.display().to_string(), e))?;
                 }
-                executar_7z_deflate(sete_zip, &pasta_sub, &destino_mcpack)?;
+                executar_7z_deflate(sete_zip, &pasta_sub, &destino_mcpack, maximo)?;
             }
 
-            executar_7z_deflate(sete_zip, &repack_dir, &saida_abs)?;
+            executar_7z_deflate(sete_zip, &repack_dir, &saida_abs, maximo)?;
         }
     }
 
@@ -91,6 +113,7 @@ fn executar_7z_deflate(
     sete_zip: &Path,
     dir_origem: &Path,
     saida_abs: &Path,
+    maximo: bool,
 ) -> Result<(), ErroNucleo> {
     let saida_str = saida_abs.to_str().ok_or_else(|| {
         ErroNucleo::Empacotamento("caminho de saída contém caracteres não-UTF-8".to_string())
@@ -98,18 +121,14 @@ fn executar_7z_deflate(
 
     // Sem shell: argumentos passados diretamente ao processo.
     // `-mmt=off` mantem o uso de memoria baixo (uma thread) para maquinas de 2 GB.
-    let output = Command::new(sete_zip)
-        .current_dir(dir_origem)
-        .args([
-            "a",
-            "-tzip",
-            "-mm=Deflate",
-            "-mx=9",
-            "-mmt=off",
-            "--",
-            saida_str,
-            ".",
-        ])
+    let mut cmd = Command::new(sete_zip);
+    cmd.current_dir(dir_origem)
+        .args(["a", "-tzip", "-mm=Deflate", "-mx=9"]);
+    if maximo {
+        cmd.args(["-mfb=258", "-mpass=15"]);
+    }
+    let output = cmd
+        .args(["-mmt=off", "--", saida_str, "."])
         .output()
         .map_err(|e| {
             ErroNucleo::Empacotamento(format!(

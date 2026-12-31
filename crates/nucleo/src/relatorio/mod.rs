@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::pacote::EstruturaPacote;
-use crate::{AVISO_OBRIGATORIO, Compatibilidade, Problema, ResultadoEtapa, StatusEtapa};
+use crate::{
+    AVISO_OBRIGATORIO, Compatibilidade, OpcoesPerda, Problema, ResultadoEtapa, StatusEtapa,
+};
 
 /// Resultado da comparacao antes/depois no Bedrock Dedicated Server isolado (Etapa 2).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -96,6 +98,18 @@ pub struct ResumoDesempenho {
     pub observacoes: Vec<String>,
 }
 
+/// Amostra antes/depois gerada por uma etapa com perda solicitada pelo usuario (Etapa 5).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AmostraPerda {
+    pub categoria: String,
+    pub arquivo_origem: String,
+    pub bytes_antes: u64,
+    pub bytes_depois: u64,
+    pub detalhe: String,
+    pub arquivo_amostra_antes: String,
+    pub arquivo_amostra_depois: String,
+}
+
 /// Resultado completo de uma execucao do otimizador (contrato JSON executor -> bot).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Relatorio {
@@ -115,6 +129,10 @@ pub struct Relatorio {
     pub teste_servidor: Option<ResumoTesteServidor>,
     #[serde(default)]
     pub desempenho: Option<ResumoDesempenho>,
+    #[serde(default)]
+    pub opcoes_perda: OpcoesPerda,
+    #[serde(default)]
+    pub amostras_perda: Vec<AmostraPerda>,
     #[serde(default)]
     pub resumo_ia: Option<String>,
     pub aviso_obrigatorio: String,
@@ -237,6 +255,14 @@ pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
             ));
         }
     }
+    if rel.opcoes_perda.tem_alguma_perda() {
+        linhas.push(
+            "**Atenção:** opções **com perda** foram aplicadas a seu pedido; confira as amostras antes/depois antes de publicar."
+                .to_string(),
+        );
+    } else if rel.opcoes_perda.modo_maximo {
+        linhas.push("Modo de compressão: `maximo` (sem perda).".to_string());
+    }
     linhas.push("Nota: UUIDs e versões foram mantidos. Talvez seja necessário remover a versão antiga antes de importar.".to_string());
 
     if !rel.problemas.is_empty() {
@@ -284,7 +310,9 @@ pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
 /// Gera o relatorio completo em Markdown para envio como anexo `.md`.
 pub fn renderizar_markdown(rel: &Relatorio) -> String {
     let mut md = String::new();
-    let titulo = if let Some(d) = &rel.desempenho {
+    let titulo = if rel.opcoes_perda.tem_alguma_perda() || rel.opcoes_perda.modo_maximo {
+        "# Relatório de Otimização (Etapa 5)\n\n"
+    } else if let Some(d) = &rel.desempenho {
         if d.modo == ModoExecucao::Analisar {
             "# Relatório de Análise de Desempenho (Etapa 4)\n\n"
         } else {
@@ -534,13 +562,36 @@ pub fn renderizar_markdown(rel: &Relatorio) -> String {
         }
     }
 
+    if !rel.amostras_perda.is_empty() {
+        md.push_str("\n## Amostras antes/depois (opções com perda)\n\n");
+        md.push_str("> **Modo com perda solicitado explicitamente pelo usuário.** Inspecione visualmente as imagens e ouça os áudios de amostra antes de publicar.\n\n");
+        md.push_str("| Categoria | Arquivo original | Antes | Depois | Detalhe | Amostras |\n");
+        md.push_str("|---|---|---:|---:|---|---|\n");
+        for a in &rel.amostras_perda {
+            md.push_str(&format!(
+                "| `{}` | `{}` | {} | {} | {} | `{}`, `{}` |\n",
+                sanitizar_codigo_md(&a.categoria),
+                sanitizar_codigo_md(&a.arquivo_origem),
+                formatar_bytes(a.bytes_antes),
+                formatar_bytes(a.bytes_depois),
+                sanitizar_texto_md(&a.detalhe),
+                sanitizar_codigo_md(&a.arquivo_amostra_antes),
+                sanitizar_codigo_md(&a.arquivo_amostra_depois),
+            ));
+        }
+    }
+
     md.push_str("\n## Escopo ainda não incluído nesta etapa\n\n");
     if rel.desempenho.is_none() {
         md.push_str(
-            "- Medição detalhada com profiler, `.mcstats` e jogador simulado (previsto para Etapa 4).\n",
+            "- Medição detalhada com profiler, `.mcstats` e jogador simulado (disponível com `bds_dir` configurado / `/analisar`).\n",
         );
     }
-    md.push_str("- Opções com perda mediante pedido explícito do usuário: paleta 256 cores, ícones e áudio Ogg (previsto para Etapa 5).\n");
+    if !rel.opcoes_perda.tem_alguma_perda() {
+        md.push_str(
+            "- Opções com perda (paleta 256 cores, ícone 128×128 e áudio Ogg mono q2) não foram solicitadas neste pedido; ative explicitamente via flags/opções se quiser reduzir ainda mais mídia.\n",
+        );
+    }
 
     md.push_str("\n## Problemas apontados\n\n");
     if rel.problemas.is_empty() {
