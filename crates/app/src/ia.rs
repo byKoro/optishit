@@ -126,6 +126,33 @@ pub fn montar_payload_resultados(rel: &Relatorio, incluir_nomes: bool) -> Value 
         obj
     });
 
+    let desempenho = rel.desempenho.as_ref().map(|d| {
+        json!({
+            "modo": d.modo.como_texto(),
+            "ticks_medidos": d.ticks_medidos,
+            "ritmo_tick_ms_medio": d.ritmo_tick_ms_medio,
+            "memoria_script_usada_kb": d.memoria_script_usada_kb,
+            "memoria_script_alocada_kb": d.memoria_script_alocada_kb,
+            "base_mundo_sem_addon_level_tick_us": d.base_mundo_sem_addon_level_tick_us,
+            "level_tick_antes": d.level_tick_antes,
+            "level_tick_depois": d.level_tick_depois,
+            "script_tick_antes": d.script_tick_antes,
+            "script_tick_depois": d.script_tick_depois,
+            "comandos_por_tick_antes": d.comandos_por_tick_antes,
+            "comandos_por_tick_depois": d.comandos_por_tick_depois,
+            "veredito_tempo": d.veredito_tempo,
+            "qtd_diferencas_chamadas": d.diferencas_chamadas.len(),
+            "qtd_diferencas_inscricoes": d.diferencas_inscricoes.len(),
+            "top_chamadas_antes": d.chamadas_antes.iter().take(5).map(|c| {
+                json!({
+                    "funcao": c.funcao,
+                    "chamadas_por_tick": (c.chamadas_por_tick * 100.0).round() / 100.0,
+                    "tempo_ativo_ms": (c.tempo_ativo_us as f64 / 10.0).round() / 100.0,
+                })
+            }).collect::<Vec<_>>(),
+        })
+    });
+
     let mut payload = json!({
         "compatibilidade": rel.compatibilidade.como_texto(),
         "tamanho_entrada_bytes": rel.tamanho_entrada_bytes,
@@ -138,6 +165,7 @@ pub fn montar_payload_resultados(rel: &Relatorio, incluir_nomes: bool) -> Value 
         "verificacoes_aprovadas": rel.verificacoes_ok.len(),
         "etapas": etapas,
         "teste_servidor_bds": teste_bds,
+        "desempenho": desempenho,
         "problemas_por_gravidade": {
             "alta": contagem_alta,
             "media": contagem_media,

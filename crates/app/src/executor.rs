@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use nucleo::pacote::{
     carregar_manifestos, construir_inventario, empacotar_e_verificar, extrair_pacote,
 };
-use nucleo::relatorio::{Relatorio, ResumoTesteServidor};
+use nucleo::relatorio::{ModoExecucao, Relatorio, ResumoDesempenho, ResumoTesteServidor};
 use nucleo::{
     AVISO_OBRIGATORIO, Compatibilidade, ContextoEtapa, EtapaOtimizacao, Gravidade, Problema,
     ResultadoEtapa, StatusEtapa, TipoEvidencia, copiar_diretorio, etapas, problemas, verificar,
@@ -98,6 +98,7 @@ pub struct ParametrosExecutor<'a> {
     pub saida: &'a Path,
     pub relatorio_json: &'a Path,
     pub compatibilidade: Compatibilidade,
+    pub modo: ModoExecucao,
 }
 
 /// Monta o comando para disparar o processo `executor` com ambiente limpo (sem `DISCORD_TOKEN`).
@@ -111,11 +112,13 @@ pub fn construir_comando_executor(params: &ParametrosExecutor<'_>) -> Command {
         saida,
         relatorio_json,
         compatibilidade,
+        modo,
     } = *params;
     let compat_str = match compatibilidade {
         Compatibilidade::Compativel => "compativel",
         Compatibilidade::Min12640 => "1.26.40+",
     };
+    let modo_str = modo.como_texto();
 
     #[cfg(target_os = "linux")]
     let mut cmd = {
@@ -154,6 +157,16 @@ pub fn construir_comando_executor(params: &ParametrosExecutor<'_>) -> Command {
                 .arg(&config.caminhos.pack_medicao)
                 .arg(&config.caminhos.pack_medicao);
         }
+        if config.caminhos.pack_medicao_desempenho.is_dir() {
+            c.arg("--ro-bind")
+                .arg(&config.caminhos.pack_medicao_desempenho)
+                .arg(&config.caminhos.pack_medicao_desempenho);
+        }
+        if config.caminhos.dir_cache_base.is_dir() {
+            c.arg("--bind")
+                .arg(&config.caminhos.dir_cache_base)
+                .arg(&config.caminhos.dir_cache_base);
+        }
         c.arg(exe);
         c
     };
@@ -172,7 +185,9 @@ pub fn construir_comando_executor(params: &ParametrosExecutor<'_>) -> Command {
         .arg("--relatorio-json")
         .arg(relatorio_json)
         .arg("--compatibilidade")
-        .arg(compat_str);
+        .arg(compat_str)
+        .arg("--modo")
+        .arg(modo_str);
 
     if let Some(cfg_p) = config_path {
         cmd.arg("--config").arg(cfg_p);
@@ -204,6 +219,7 @@ pub async fn executar_isolado(
     entrada: &Path,
     saida: &Path,
     compatibilidade: Compatibilidade,
+    modo: ModoExecucao,
 ) -> Result<Relatorio, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("não foi possível localizar executável atual: {e}"))?;
@@ -218,13 +234,18 @@ pub async fn executar_isolado(
         saida,
         relatorio_json: &relatorio_json,
         compatibilidade,
+        modo,
     });
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("falha ao iniciar processo executor isolado: {e}"))?;
 
-    let timeout = Duration::from_secs(config.limites.timeout_otimizar_seg.max(10));
+    let timeout_base = match modo {
+        ModoExecucao::Otimizar => config.limites.timeout_otimizar_seg,
+        ModoExecucao::Analisar => config.servidor.timeout_analisar_seg,
+    };
+    let timeout = Duration::from_secs(timeout_base.max(10));
     let status = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(res) => res.map_err(|e| format!("falha ao aguardar executor: {e}"))?,
         Err(_) => {
@@ -297,8 +318,9 @@ pub fn rodar_modo_executor(
     relatorio_json: &Path,
     config: &Config,
     compatibilidade: Compatibilidade,
+    modo: ModoExecucao,
 ) -> Result<(), String> {
-    let rel = executar_pipeline_etapa2(entrada, saida, config, compatibilidade)?;
+    let rel = executar_pipeline_etapa2(entrada, saida, config, compatibilidade, modo)?;
 
     let json =
         serde_json::to_vec(&rel).map_err(|e| format!("erro ao serializar relatório: {e}"))?;
@@ -314,6 +336,7 @@ fn executar_pipeline_etapa2(
     saida: &Path,
     config: &Config,
     compatibilidade: Compatibilidade,
+    modo: ModoExecucao,
 ) -> Result<Relatorio, String> {
     let tamanho_entrada_bytes = fs::metadata(entrada)
         .map_err(|e| format!("erro ao ler metadados de entrada: {e}"))?
@@ -345,7 +368,7 @@ fn executar_pipeline_etapa2(
     let inv_orig = construir_inventario(&dir_orig).map_err(|e| e.to_string())?;
 
     let mut lista_problemas =
-        problemas::executar_regras_etapa1(&inv_orig, &manifestos, &dir_orig, &config.limites);
+        problemas::executar_regras_etapa4(&inv_orig, &manifestos, &dir_orig, &config.limites);
 
     let bds_dir_ativo = config
         .caminhos
@@ -354,6 +377,36 @@ fn executar_pipeline_etapa2(
         .filter(|p| servidor::brarchive::localizar_executavel_bds(p).is_some());
     let pack_medicao_ativo = if config.caminhos.pack_medicao.is_dir() {
         Some(config.caminhos.pack_medicao.as_path())
+    } else {
+        None
+    };
+    let pack_medicao_desemp_ativo = if config.caminhos.pack_medicao_desempenho.is_dir() {
+        Some(config.caminhos.pack_medicao_desempenho.as_path())
+    } else {
+        None
+    };
+    let ticks_janela = match modo {
+        ModoExecucao::Otimizar => config.servidor.ticks_otimizar,
+        ModoExecucao::Analisar => config.servidor.ticks_analisar,
+    };
+    let modo_bds = servidor::ModoMedicaoBds::Perfil {
+        ticks_janela,
+        habilitar_mcstats: true,
+        usar_beta_cenario: false,
+    };
+
+    // Cache numerico da base sem addon (apenas no modo /analisar)
+    let base_sem_addon = if modo == ModoExecucao::Analisar
+        && let Some(bds) = bds_dir_ativo
+    {
+        servidor::carregar_ou_medir_base_sem_addon(
+            bds,
+            &dir_exec,
+            &config.caminhos.dir_cache_base,
+            Some(config.caminhos.bwrap.as_path()),
+            config.servidor.timeout_bds_seg,
+        )
+        .ok()
     } else {
         None
     };
@@ -371,9 +424,10 @@ fn executar_pipeline_etapa2(
             timeout_seg: config.servidor.timeout_bds_seg,
             max_prof_json: config.limites.max_profundidade_json,
         };
-        match servidor::executar_bds_uma_vez(&cfg_bds, "orig1", &dir_orig) {
+        match servidor::executar_bds_com_modo(&cfg_bds, "orig1", &dir_orig, modo_bds, None) {
             Ok(o1) if o1.analise.iniciou_servidor => {
-                match servidor::executar_bds_uma_vez(&cfg_bds, "orig2", &dir_orig) {
+                match servidor::executar_bds_com_modo(&cfg_bds, "orig2", &dir_orig, modo_bds, None)
+                {
                     Ok(o2) => baseline_bds = Some((o1, o2)),
                     Err(e) => {
                         bds_nao_testado = Some(format!("segunda execução do original falhou: {e}"));
@@ -546,8 +600,10 @@ fn executar_pipeline_etapa2(
     planos.push((dir_json, vec![res_json]));
 
     let mut etapas_finais: Vec<ResultadoEtapa> = Vec::new();
+    let mut etapas_revertidas: Vec<ResultadoEtapa> = Vec::new();
     let mut dir_aprovado: Option<PathBuf> = None;
     let mut teste_servidor_final: Option<ResumoTesteServidor> = None;
+    let mut desempenho_final: Option<ResumoDesempenho> = None;
     let mut motivo_fallback: Option<String> = None;
 
     for (idx_plano, (dir_cand, resultados_plano)) in planos.into_iter().enumerate() {
@@ -577,21 +633,93 @@ fn executar_pipeline_etapa2(
             timeout_seg: config.servidor.timeout_bds_seg,
             max_prof_json: config.limites.max_profundidade_json,
         };
-        let opt_exec =
-            servidor::executar_bds_uma_vez(&cfg_bds, &format!("opt_{idx_plano}"), &dir_cand)?;
+        let opt_exec = servidor::executar_bds_com_modo(
+            &cfg_bds,
+            &format!("opt_{idx_plano}"),
+            &dir_cand,
+            modo_bds,
+            None,
+        )?;
         let resumo = servidor::comparar_execucoes(o1, o2, &opt_exec);
+        let difs_chamadas = servidor::comparar_chamadas_por_tick(
+            &[o1.clone(), o2.clone()],
+            std::slice::from_ref(&opt_exec),
+        );
+        let difs_inscr =
+            servidor::comparar_inscricoes_eventos(o1.mcstats.as_ref(), opt_exec.mcstats.as_ref());
 
-        if resumo.aprovado {
+        if resumo.aprovado && difs_chamadas.is_empty() && difs_inscr.is_empty() {
             lista_problemas.extend(probs_json_png.clone());
             etapas_finais = resultados_plano;
-            dir_aprovado = Some(dir_cand);
+            dir_aprovado = Some(dir_cand.clone());
             teste_servidor_final = Some(resumo);
+
+            // Executa pares alternados adicionais e cenario beta com jogador simulado no modo /analisar
+            let mut orig_execs = vec![o1.clone(), o2.clone()];
+            let mut opt_execs = vec![opt_exec];
+            let mut cenario_extra = None;
+
+            if modo == ModoExecucao::Analisar {
+                let pares_extras = config.servidor.pares_analisar.saturating_sub(1);
+                for par in 0..pares_extras {
+                    if let Ok(op) = servidor::executar_bds_com_modo(
+                        &cfg_bds,
+                        &format!("orig_par_{par}"),
+                        &dir_orig,
+                        modo_bds,
+                        None,
+                    ) {
+                        orig_execs.push(op);
+                    }
+                    if let Ok(ot) = servidor::executar_bds_com_modo(
+                        &cfg_bds,
+                        &format!("opt_par_{par}"),
+                        &dir_cand,
+                        modo_bds,
+                        None,
+                    ) {
+                        opt_execs.push(ot);
+                    }
+                }
+                if pack_medicao_desemp_ativo.is_some() {
+                    let cfg_beta = servidor::ConfigExecucaoBds {
+                        pack_medicao_dir: pack_medicao_desemp_ativo,
+                        ..cfg_bds
+                    };
+                    cenario_extra = servidor::executar_bds_com_modo(
+                        &cfg_beta,
+                        "cenario_beta",
+                        &dir_cand,
+                        servidor::ModoMedicaoBds::Perfil {
+                            ticks_janela: 120.min(ticks_janela),
+                            habilitar_mcstats: true,
+                            usar_beta_cenario: true,
+                        },
+                        None,
+                    )
+                    .ok();
+                }
+            }
+
+            let d = servidor::comparar_desempenho(
+                modo,
+                &orig_execs,
+                &opt_execs,
+                base_sem_addon.as_ref(),
+                cenario_extra.as_ref(),
+            );
+            lista_problemas.extend(problemas::analisar_desempenho_medido(&d));
+            desempenho_final = Some(d);
             break;
         } else {
             let desc = if !resumo.erros_novos.is_empty() {
                 format!("erro novo no BDS: {}", resumo.erros_novos[0])
             } else if !resumo.diferencas_registro.is_empty() {
                 format!("diferença no registro: {}", resumo.diferencas_registro[0])
+            } else if !difs_chamadas.is_empty() {
+                format!("aumento de chamadas/tick: {}", difs_chamadas[0])
+            } else if !difs_inscr.is_empty() {
+                format!("mudança em inscrições de eventos: {}", difs_inscr[0])
             } else if !resumo.avisos_novos.is_empty() {
                 format!("aviso novo no BDS: {}", resumo.avisos_novos[0])
             } else {
@@ -600,9 +728,37 @@ fn executar_pipeline_etapa2(
                     .clone()
                     .unwrap_or_else(|| "falha no teste do servidor Bedrock".to_string())
             };
+            // Registra explicitamente as etapas opcionais que serao revertidas neste fallback
+            for r in &resultados_plano {
+                if matches!(r.nome.as_str(), "brarchive" | "scripts_bundle")
+                    && r.status == StatusEtapa::Aplicada
+                    && !etapas_revertidas.iter().any(|ev| ev.nome == r.nome)
+                {
+                    let mut rev = r.clone();
+                    rev.status = StatusEtapa::Revertida;
+                    rev.observacoes.push(format!(
+                        "Revertida automaticamente após falha no BDS: {desc}"
+                    ));
+                    etapas_revertidas.push(rev);
+                }
+            }
             motivo_fallback = Some(desc);
             teste_servidor_final = Some(resumo);
             etapas_finais = resultados_plano;
+        }
+    }
+
+    // Mantem no relatorio as etapas que foram de fato revertidas (e nao estao aplicadas no plano vencedor)
+    for rev in etapas_revertidas {
+        if !etapas_finais
+            .iter()
+            .any(|e| e.nome == rev.nome && e.status == StatusEtapa::Aplicada)
+        {
+            if let Some(pos) = etapas_finais.iter().position(|e| e.nome == rev.nome) {
+                etapas_finais[pos] = rev;
+            } else {
+                etapas_finais.push(rev);
+            }
         }
     }
 
@@ -713,6 +869,7 @@ fn executar_pipeline_etapa2(
         motivo_original,
         problemas: lista_problemas,
         teste_servidor: teste_servidor_final,
+        desempenho: desempenho_final,
         resumo_ia: None,
         aviso_obrigatorio: AVISO_OBRIGATORIO.to_string(),
     })

@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use app::config::Config;
 use app::executor::{TrabalhoTemp, executar_isolado, rodar_modo_executor};
 use nucleo::Compatibilidade;
-use nucleo::relatorio::{renderizar_markdown, renderizar_resumo_discord};
+use nucleo::relatorio::{ModoExecucao, renderizar_markdown, renderizar_resumo_discord};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -17,7 +17,8 @@ fn main() -> ExitCode {
 
     let resultado = match args[0].as_str() {
         "bot" => cmd_bot(&args[1..]),
-        "otimizar" => cmd_otimizar(&args[1..]),
+        "otimizar" => cmd_otimizar_ou_analisar(&args[1..], ModoExecucao::Otimizar),
+        "analisar" => cmd_otimizar_ou_analisar(&args[1..], ModoExecucao::Analisar),
         "executor" => cmd_executor(&args[1..]),
         outro => Err(format!(
             "subcomando desconhecido '{outro}'. Use --help para ver as opções."
@@ -35,7 +36,7 @@ fn main() -> ExitCode {
 
 fn imprimir_ajuda() {
     println!(
-        "bot-otimizador (Etapa 1) — otimizador sem perda para addons Minecraft Bedrock
+        "bot-otimizador — otimizador e analisador para addons Minecraft Bedrock
 
 Uso:
   bot-otimizador bot [--config <caminho.toml>]
@@ -43,7 +44,11 @@ Uso:
 
   bot-otimizador otimizar <arquivo.mcaddon|.mcpack> [opções]
       Executa otimização local através do subprocesso isolado `executor`.
-      Opções:
+
+  bot-otimizador analisar <arquivo.mcaddon|.mcpack> [opções]
+      Executa otimização + análise completa de desempenho (pares alternados, .cpuprofile, .mcstats e jogador simulado).
+
+      Opções comuns:
         --saida <caminho>                  Arquivo de saída
         --relatorio <caminho.md>           Relatório Markdown
         --compatibilidade compativel|1.26.40+
@@ -113,9 +118,22 @@ fn cmd_bot(args: &[String]) -> Result<(), String> {
     rt.block_on(app::bot::iniciar_bot(token, config, cfg_path))
 }
 
-fn cmd_otimizar(args: &[String]) -> Result<(), String> {
+fn parse_modo(valor: &str) -> Result<ModoExecucao, String> {
+    match valor {
+        "otimizar" => Ok(ModoExecucao::Otimizar),
+        "analisar" => Ok(ModoExecucao::Analisar),
+        outro => Err(format!(
+            "valor inválido para --modo: '{outro}' (use 'otimizar' ou 'analisar')"
+        )),
+    }
+}
+
+fn cmd_otimizar_ou_analisar(args: &[String], modo: ModoExecucao) -> Result<(), String> {
     if args.is_empty() {
-        return Err("uso: bot-otimizador otimizar <arquivo> [opções]".to_string());
+        return Err(format!(
+            "uso: bot-otimizador {} <arquivo> [opções]",
+            modo.como_texto()
+        ));
     }
 
     let entrada = PathBuf::from(&args[0]);
@@ -209,6 +227,7 @@ fn cmd_otimizar(args: &[String]) -> Result<(), String> {
         &entrada_abs,
         &saida_temp,
         compat,
+        modo,
     ))?;
     rt.block_on(app::ia::enriquecer_relatorio_com_ia_se_ativo(
         &mut rel, &config.ia,
@@ -244,6 +263,7 @@ fn cmd_executor(args: &[String]) -> Result<(), String> {
     let mut relatorio_json: Option<PathBuf> = None;
     let mut cfg_flag: Option<PathBuf> = None;
     let mut compat = Compatibilidade::Compativel;
+    let mut modo = ModoExecucao::Otimizar;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -276,6 +296,13 @@ fn cmd_executor(args: &[String]) -> Result<(), String> {
                     .ok_or_else(|| "faltou valor após --compatibilidade".to_string())?;
                 compat = parse_compatibilidade(v)?;
             }
+            "--modo" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| "faltou valor após --modo".to_string())?;
+                modo = parse_modo(v)?;
+            }
             "--config" => {
                 i += 1;
                 cfg_flag = Some(PathBuf::from(
@@ -294,5 +321,5 @@ fn cmd_executor(args: &[String]) -> Result<(), String> {
         relatorio_json.ok_or_else(|| "parâmetro --relatorio-json obrigatório".to_string())?;
     let config = Config::carregar(cfg_flag.as_deref()).map_err(|e| e.to_string())?;
 
-    rodar_modo_executor(&entrada, &saida, &relatorio_json, &config, compat)
+    rodar_modo_executor(&entrada, &saida, &relatorio_json, &config, compat, modo)
 }

@@ -16,6 +16,8 @@ pub struct CaminhosConfig {
     pub dir_temporario: PathBuf,
     pub bds_dir: Option<PathBuf>,
     pub pack_medicao: PathBuf,
+    pub pack_medicao_desempenho: PathBuf,
+    pub dir_cache_base: PathBuf,
     pub esbuild: PathBuf,
 }
 
@@ -25,6 +27,11 @@ impl Default for CaminhosConfig {
             std::env::temp_dir().join("bot-otimizador")
         } else {
             PathBuf::from("/tmp/bot-otimizador")
+        };
+        let dir_cache_base = if cfg!(windows) {
+            std::env::temp_dir().join("bot-otimizador-cache")
+        } else {
+            PathBuf::from("/tmp/bot-otimizador-cache")
         };
         let sete_zip = if cfg!(windows) {
             detectar_sete_zip_windows().unwrap_or_else(|| PathBuf::from("7z.exe"))
@@ -42,6 +49,8 @@ impl Default for CaminhosConfig {
             dir_temporario,
             bds_dir: None,
             pack_medicao: PathBuf::from("pack_medicao/registro"),
+            pack_medicao_desempenho: PathBuf::from("pack_medicao/desempenho"),
+            dir_cache_base,
             esbuild,
         }
     }
@@ -50,6 +59,10 @@ impl Default for CaminhosConfig {
 #[derive(Debug, Clone)]
 pub struct ServidorConfig {
     pub timeout_bds_seg: u64,
+    pub timeout_analisar_seg: u64,
+    pub ticks_otimizar: u64,
+    pub ticks_analisar: u64,
+    pub pares_analisar: usize,
     pub usar_brarchive_nativo_fallback: bool,
 }
 
@@ -57,6 +70,10 @@ impl Default for ServidorConfig {
     fn default() -> Self {
         Self {
             timeout_bds_seg: 60,
+            timeout_analisar_seg: 1500,
+            ticks_otimizar: 200,
+            ticks_analisar: 600,
+            pares_analisar: 3,
             usar_brarchive_nativo_fallback: true,
         }
     }
@@ -203,6 +220,13 @@ impl Config {
                 ("caminhos", "pack_medicao") => {
                     cfg.caminhos.pack_medicao = PathBuf::from(parse_string(valor, num_linha)?);
                 }
+                ("caminhos", "pack_medicao_desempenho") => {
+                    cfg.caminhos.pack_medicao_desempenho =
+                        PathBuf::from(parse_string(valor, num_linha)?);
+                }
+                ("caminhos", "dir_cache_base") => {
+                    cfg.caminhos.dir_cache_base = PathBuf::from(parse_string(valor, num_linha)?);
+                }
                 ("caminhos", "esbuild") => {
                     cfg.caminhos.esbuild = PathBuf::from(parse_string(valor, num_linha)?);
                 }
@@ -236,8 +260,20 @@ impl Config {
                 ("limites", "timeout_otimizar_seg") => {
                     cfg.limites.timeout_otimizar_seg = parse_u64(valor, num_linha)?;
                 }
+                ("limites", "timeout_analisar_seg") => {
+                    cfg.servidor.timeout_analisar_seg = parse_u64(valor, num_linha)?;
+                }
                 ("limites", "timeout_bds_seg") => {
                     cfg.servidor.timeout_bds_seg = parse_u64(valor, num_linha)?;
+                }
+                ("limites", "ticks_otimizar") => {
+                    cfg.servidor.ticks_otimizar = parse_u64(valor, num_linha)?;
+                }
+                ("limites", "ticks_analisar") => {
+                    cfg.servidor.ticks_analisar = parse_u64(valor, num_linha)?;
+                }
+                ("limites", "pares_analisar") => {
+                    cfg.servidor.pares_analisar = parse_usize(valor, num_linha)?.max(1);
                 }
                 ("limites", "usar_brarchive_nativo_fallback") => {
                     cfg.servidor.usar_brarchive_nativo_fallback = parse_bool(valor, num_linha)?;

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use nucleo::Compatibilidade;
 use nucleo::relatorio::{
-    escapar_discord, formatar_bytes, renderizar_markdown, renderizar_resumo_discord,
+    ModoExecucao, escapar_discord, formatar_bytes, renderizar_markdown, renderizar_resumo_discord,
 };
 use tokio::sync::mpsc;
 use twilight_gateway::{Event, EventTypeFlags, Intents, Shard, ShardId, StreamExt as _};
@@ -45,6 +45,7 @@ struct TrabalhoFila {
     arquivo_entrada: PathBuf,
     nome_entrada: String,
     compatibilidade: Compatibilidade,
+    modo: ModoExecucao,
     recebido_em: Instant,
     interaction_token: String,
     application_id: Id<ApplicationMarker>,
@@ -146,17 +147,17 @@ pub async fn iniciar_bot(
                             ready.user.name, ready.application.id
                         );
                         if !comando_registrado {
-                            if let Err(e) = registrar_comando_otimizar(
+                            if let Err(e) = registrar_comandos(
                                 &http,
                                 ready.application.id,
                                 config.bot.guild_id,
                             )
                             .await
                             {
-                                eprintln!("erro ao registrar /otimizar: {e}");
+                                eprintln!("erro ao registrar comandos: {e}");
                             } else {
                                 comando_registrado = true;
-                                eprintln!("Comando /otimizar registrado.");
+                                eprintln!("Comandos /otimizar e /analisar registrados.");
                             }
                         }
                     }
@@ -179,7 +180,7 @@ pub async fn iniciar_bot(
     Ok(())
 }
 
-async fn registrar_comando_otimizar(
+async fn registrar_comandos(
     http: &HttpClient,
     app_id: Id<ApplicationMarker>,
     guild_id: u64,
@@ -251,26 +252,31 @@ async fn registrar_comando_otimizar(
     ];
 
     let client = http.interaction(app_id);
-    if guild_id > 0 {
-        client
-            .create_guild_command(Id::<GuildMarker>::new(guild_id))
-            .chat_input(
-                "otimizar",
-                "Otimiza um addon Bedrock sem perda (Etapa 1: JSON, PNG e zip).",
-            )
-            .command_options(&opcoes)
-            .await
-            .map_err(|e| e.to_string())?;
-    } else {
-        client
-            .create_global_command()
-            .chat_input(
-                "otimizar",
-                "Otimiza um addon Bedrock sem perda (Etapa 1: JSON, PNG e zip).",
-            )
-            .command_options(&opcoes)
-            .await
-            .map_err(|e| e.to_string())?;
+    for (nome, descricao) in [
+        (
+            "otimizar",
+            "Otimiza um addon Bedrock sem perda (JSON, PNG, scripts, .brarchive e zip).",
+        ),
+        (
+            "analisar",
+            "Otimiza e faz análise completa de desempenho (profiler, .mcstats e jogador simulado).",
+        ),
+    ] {
+        if guild_id > 0 {
+            client
+                .create_guild_command(Id::<GuildMarker>::new(guild_id))
+                .chat_input(nome, descricao)
+                .command_options(&opcoes)
+                .await
+                .map_err(|e| e.to_string())?;
+        } else {
+            client
+                .create_global_command()
+                .chat_input(nome, descricao)
+                .command_options(&opcoes)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
@@ -313,9 +319,11 @@ async fn tratar_interacao(
     let Some(InteractionData::ApplicationCommand(cmd)) = &interaction.data else {
         return;
     };
-    if cmd.name != "otimizar" {
-        return;
-    }
+    let modo = match cmd.name.as_str() {
+        "otimizar" => ModoExecucao::Otimizar,
+        "analisar" => ModoExecucao::Analisar,
+        _ => return,
+    };
 
     let mut arquivo_id = None;
     let mut compat = Compatibilidade::Compativel;
@@ -467,6 +475,7 @@ async fn tratar_interacao(
         arquivo_entrada,
         nome_entrada: anexo.filename.clone(),
         compatibilidade: compat,
+        modo,
         recebido_em,
         interaction_token: interaction.token,
         application_id: interaction.application_id,
@@ -501,6 +510,7 @@ async fn processar_trabalho_fila(
         &job.arquivo_entrada,
         &arquivo_saida,
         job.compatibilidade,
+        job.modo,
     )
     .await;
 

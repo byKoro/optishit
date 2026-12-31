@@ -291,6 +291,7 @@ fn ia_config_payload_privado_url_e_escape() {
             sugestao: "s".to_string(),
         }],
         teste_servidor: None,
+        desempenho: None,
         resumo_ia: Some("Verifique @everyone e <@123>.".to_string()),
         aviso_obrigatorio: AVISO_OBRIGATORIO.to_string(),
     };
