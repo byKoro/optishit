@@ -1,0 +1,144 @@
+//! Testes unitarios e de integracao do formato `.brarchive` (Secao 4.4).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use nucleo::etapas::brarchive::{
+    MAGIC_BRARCHIVE, VERSAO_BRARCHIVE, aplicar_brarchive_nativo, escrever_brarchive, ler_brarchive,
+    verificar_brarchive_pack,
+};
+
+static SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct DirTemp(PathBuf);
+
+impl DirTemp {
+    fn novo(nome: &str) -> Self {
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!(
+            "optishit-test-br-{nome}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).expect("criar dir temp");
+        Self(p)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for DirTemp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn escrever(caminho: &Path, conteudo: &[u8]) {
+    if let Some(pai) = caminho.parent() {
+        fs::create_dir_all(pai).expect("criar pai");
+    }
+    fs::write(caminho, conteudo).expect("gravar arquivo");
+}
+
+#[test]
+fn roundtrip_formato_oficial_brarchive() {
+    let bytes = escrever_brarchive(&[
+        ("zeta.json", br#"{"z":0.0}"#),
+        ("alpha.json", br#"{"a":1}"#),
+        ("solto.lang", b""),
+    ])
+    .expect("escrever brarchive");
+
+    // Confere cabecalho oficial
+    assert_eq!(&bytes[..8], &MAGIC_BRARCHIVE);
+    assert_eq!(
+        u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+        3
+    );
+    assert_eq!(
+        u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+        VERSAO_BRARCHIVE
+    );
+
+    // Confere ordenacao e placeholder zero-size na tabela
+    let ent0_len = bytes[16] as usize;
+    assert_eq!(&bytes[17..17 + ent0_len], b"alpha.json");
+    let ent1_len = bytes[16 + 256] as usize;
+    assert_eq!(&bytes[17 + 256..17 + 256 + ent1_len], b"solto.lang");
+    let ent1_sz = u32::from_le_bytes([
+        bytes[16 + 256 + 252],
+        bytes[16 + 256 + 253],
+        bytes[16 + 256 + 254],
+        bytes[16 + 256 + 255],
+    ]);
+    assert_eq!(ent1_sz, 0);
+
+    // Leitura ignora entradas de tamanho zero
+    let lidas = ler_brarchive(&bytes).expect("ler brarchive");
+    assert_eq!(lidas.len(), 2);
+    assert_eq!(lidas[0].0, "alpha.json");
+    assert_eq!(lidas[0].1, br#"{"a":1}"#);
+    assert_eq!(lidas[1].0, "zeta.json");
+    assert_eq!(lidas[1].1, br#"{"z":0.0}"#);
+}
+
+#[test]
+fn aplicar_brarchive_nativo_e_verificar_detecta_corrupcao_e_duplicata() {
+    let tmp = DirTemp::novo("nativo");
+    let orig = tmp.path().join("orig");
+    let opt = tmp.path().join("opt");
+
+    let manifest = br#"{"format_version":2,"header":{"name":"Teste","uuid":"11111111-1111-4111-8111-111111111111","version":[1,0,0]},"modules":[{"type":"data","uuid":"22222222-2222-4222-8222-222222222222","version":[1,0,0]}]}"#;
+    let ent1 = br#"{"format_version":"1.21.0","default":0.0}"#;
+    let ent2 = br#"{"format_version":"1.21.0","scale":1.5}"#;
+    let lang = b"item.teste=Item\n";
+    let script = b"console.warn('ok');\n";
+
+    escrever(&orig.join("manifest.json"), manifest);
+    escrever(&orig.join("entities/a.json"), ent1);
+    escrever(&orig.join("entities/b.json"), ent2);
+    escrever(&orig.join("texts/pt_BR.lang"), lang);
+    escrever(&orig.join("texts/languages.json"), br#"["pt_BR"]"#);
+    escrever(&orig.join("scripts/main.js"), script);
+
+    nucleo::copiar_diretorio(&orig, &opt).expect("copiar orig -> opt");
+
+    let res = aplicar_brarchive_nativo(&opt, 64).expect("aplicar nativo");
+    assert_eq!(res.archives_criados, 1);
+    assert_eq!(res.arquivos_arquivados, 2);
+    assert!(opt.join("__brarchive/entities.brarchive").is_file());
+    assert!(!opt.join("entities/a.json").exists());
+    // Scripts e textos soltos preservados
+    assert!(opt.join("scripts/main.js").is_file());
+    assert!(opt.join("texts/pt_BR.lang").is_file());
+    assert!(opt.join("texts/languages.json").is_file());
+
+    // Verificacao completa deve passar
+    let v = verificar_brarchive_pack(&orig, &opt, 64).expect("verificar");
+    assert_eq!(v.arquivos_originais, 6);
+    assert_eq!(v.arquivos_arquivados, 2);
+    assert!(v.duplicatas_detectadas.is_empty());
+
+    // Duplicata identica solta + arquivada deve ser registrada
+    escrever(&opt.join("entities/a.json"), ent1);
+    let v_dup = verificar_brarchive_pack(&orig, &opt, 64).expect("verificar com dup identica");
+    assert_eq!(v_dup.duplicatas_detectadas, vec!["entities/a.json"]);
+
+    // Duplicata divergente deve falhar
+    escrever(&opt.join("entities/a.json"), br#"{"alterado":true}"#);
+    assert!(verificar_brarchive_pack(&orig, &opt, 64).is_err());
+    fs::remove_file(opt.join("entities/a.json")).expect("remover dup");
+
+    // Alterar UUID no manifest deve falhar
+    let manifest_ruim = fs::read_to_string(opt.join("manifest.json"))
+        .expect("ler manifest")
+        .replace(
+            "11111111-1111-4111-8111-111111111111",
+            "99999999-9999-4999-8999-999999999999",
+        );
+    fs::write(opt.join("manifest.json"), manifest_ruim).expect("gravar manifest ruim");
+    assert!(verificar_brarchive_pack(&orig, &opt, 64).is_err());
+}

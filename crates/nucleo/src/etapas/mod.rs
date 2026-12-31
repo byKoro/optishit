@@ -1,5 +1,6 @@
-//! Etapas de otimizacao da Etapa 1 (JSON e PNG sem perda).
+//! Etapas de otimizacao (JSON, PNG sem perda e .brarchive).
 
+pub mod brarchive;
 pub mod json;
 pub mod png;
 

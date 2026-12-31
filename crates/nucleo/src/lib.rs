@@ -61,7 +61,7 @@ impl Compatibilidade {
     pub fn como_texto(self) -> &'static str {
         match self {
             Self::Compativel => "compatível (sem .brarchive)",
-            Self::Min12640 => "menor (1.26.40+, .brarchive disponível a partir da Etapa 2)",
+            Self::Min12640 => "menor (exige Minecraft 1.26.40+, com .brarchive)",
         }
     }
 }
@@ -406,6 +406,7 @@ pub fn executar_pipeline_etapa1(
         devolveu_original,
         motivo_original,
         problemas,
+        teste_servidor: None,
         aviso_obrigatorio: AVISO_OBRIGATORIO.to_string(),
     })
 }

@@ -5,6 +5,27 @@ use serde::{Deserialize, Serialize};
 use crate::pacote::EstruturaPacote;
 use crate::{AVISO_OBRIGATORIO, Compatibilidade, Problema, ResultadoEtapa, StatusEtapa};
 
+/// Resultado da comparacao antes/depois no Bedrock Dedicated Server isolado (Etapa 2).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResumoTesteServidor {
+    pub executado: bool,
+    pub aprovado: bool,
+    pub motivo_nao_testado: Option<String>,
+    pub versao_servidor: Option<String>,
+    pub erros_novos: Vec<String>,
+    pub avisos_novos: Vec<String>,
+    pub erros_preexistentes: Vec<String>,
+    pub entidades_antes: usize,
+    pub entidades_depois: usize,
+    pub blocos_antes: usize,
+    pub blocos_depois: usize,
+    pub itens_antes: usize,
+    pub itens_depois: usize,
+    pub diferencas_registro: Vec<String>,
+    pub pico_memoria_bds_mb: Option<f64>,
+    pub tempo_inicializacao_ms: Option<u64>,
+}
+
 /// Resultado completo de uma execucao do otimizador (contrato JSON executor -> bot).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Relatorio {
@@ -20,6 +41,8 @@ pub struct Relatorio {
     pub devolveu_original: bool,
     pub motivo_original: Option<String>,
     pub problemas: Vec<Problema>,
+    #[serde(default)]
+    pub teste_servidor: Option<ResumoTesteServidor>,
     pub aviso_obrigatorio: String,
 }
 
@@ -103,6 +126,25 @@ pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
         "Verificações aprovadas: {}",
         rel.verificacoes_ok.len()
     ));
+    if let Some(ts) = &rel.teste_servidor {
+        if ts.executado {
+            let status_bds = if ts.aprovado { "aprovado" } else { "reprovado" };
+            linhas.push(format!(
+                "Teste no servidor Bedrock: {status_bds} (entidades {}→{}, blocos {}→{}, itens {}→{})",
+                ts.entidades_antes,
+                ts.entidades_depois,
+                ts.blocos_antes,
+                ts.blocos_depois,
+                ts.itens_antes,
+                ts.itens_depois
+            ));
+        } else if let Some(motivo) = &ts.motivo_nao_testado {
+            linhas.push(format!(
+                "Teste no servidor Bedrock: não executado ({})",
+                escapar_discord(motivo)
+            ));
+        }
+    }
     linhas.push("Nota: UUIDs e versões foram mantidos. Talvez seja necessário remover a versão antiga antes de importar.".to_string());
 
     if !rel.problemas.is_empty() {
@@ -137,7 +179,13 @@ pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
 /// Gera o relatorio completo em Markdown para envio como anexo `.md`.
 pub fn renderizar_markdown(rel: &Relatorio) -> String {
     let mut md = String::new();
-    md.push_str("# Relatório de Otimização (Etapa 1)\n\n");
+    let titulo = if rel.teste_servidor.is_some() || rel.etapas.iter().any(|e| e.nome == "brarchive")
+    {
+        "# Relatório de Otimização (Etapa 2)\n\n"
+    } else {
+        "# Relatório de Otimização (Etapa 1)\n\n"
+    };
+    md.push_str(titulo);
     md.push_str(&format!(
         "- **Arquivo:** `{}`\n",
         sanitizar_codigo_md(&rel.nome_entrada)
@@ -210,10 +258,73 @@ pub fn renderizar_markdown(rel: &Relatorio) -> String {
         md.push_str(&format!("- ✅ {v}\n"));
     }
 
-    md.push_str("\n## Escopo da Etapa 1 (não testado aqui)\n\n");
+    if let Some(ts) = &rel.teste_servidor {
+        md.push_str("\n## Teste no servidor Bedrock isolado\n\n");
+        if ts.executado {
+            md.push_str(&format!(
+                "- **Status:** {}\n",
+                if ts.aprovado { "Aprovado" } else { "Reprovado" }
+            ));
+            if let Some(v) = &ts.versao_servidor {
+                md.push_str(&format!(
+                    "- **Versão do servidor:** `{}`\n",
+                    sanitizar_codigo_md(v)
+                ));
+            }
+            if let Some(ms) = ts.tempo_inicializacao_ms {
+                md.push_str(&format!("- **Tempo de inicialização:** {ms} ms\n"));
+            }
+            if let Some(mb) = ts.pico_memoria_bds_mb {
+                md.push_str(&format!("- **Pico de memória do BDS:** {mb:.1} MB\n"));
+            }
+            md.push_str(&format!(
+                "- **Registro:** entidades {} → {}, blocos {} → {}, itens {} → {}\n",
+                ts.entidades_antes,
+                ts.entidades_depois,
+                ts.blocos_antes,
+                ts.blocos_depois,
+                ts.itens_antes,
+                ts.itens_depois
+            ));
+            if !ts.diferencas_registro.is_empty() {
+                md.push_str("\n### Diferenças no registro\n\n");
+                for d in &ts.diferencas_registro {
+                    md.push_str(&format!("- `{}`\n", sanitizar_codigo_md(d)));
+                }
+            }
+            if !ts.erros_novos.is_empty() {
+                md.push_str("\n### Erros novos detectados no otimizado\n\n");
+                for e in &ts.erros_novos {
+                    md.push_str(&format!("- {}\n", sanitizar_texto_md(e)));
+                }
+            }
+            if !ts.avisos_novos.is_empty() {
+                md.push_str("\n### Avisos novos detectados no otimizado\n\n");
+                for a in &ts.avisos_novos {
+                    md.push_str(&format!("- {}\n", sanitizar_texto_md(a)));
+                }
+            }
+            if !ts.erros_preexistentes.is_empty() {
+                md.push_str("\n### Erros pré-existentes no original (não reprovaram)\n\n");
+                for e in &ts.erros_preexistentes {
+                    md.push_str(&format!("- {}\n", sanitizar_texto_md(e)));
+                }
+            }
+        } else {
+            md.push_str(&format!(
+                "- **Status:** Não executado ({})\n",
+                sanitizar_texto_md(
+                    ts.motivo_nao_testado
+                        .as_deref()
+                        .unwrap_or("servidor de teste indisponível")
+                )
+            ));
+        }
+    }
+
+    md.push_str("\n## Escopo ainda não incluído nesta etapa\n\n");
     md.push_str("- Scripts não foram analisados nem agrupados (previsto para Etapa 3).\n");
-    md.push_str("- `.brarchive` não foi aplicado nesta etapa (previsto para Etapa 2).\n");
-    md.push_str("- O addon não foi aberto no Bedrock Dedicated Server nesta etapa (previsto para Etapa 2).\n");
+    md.push_str("- Medição detalhada com profiler, `.mcstats` e jogador simulado (previsto para Etapa 4).\n");
 
     md.push_str("\n## Problemas apontados\n\n");
     if rel.problemas.is_empty() {
