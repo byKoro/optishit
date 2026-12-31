@@ -236,6 +236,9 @@ pub async fn executar_isolado(
             format!("executor terminou com código {:?}", status.code())
         } else {
             stderr_buf
+                .strip_prefix("erro: ")
+                .unwrap_or(&stderr_buf)
+                .to_string()
         });
     }
 

@@ -14,6 +14,9 @@ const ASSINATURA_ZIP_LOCAL: [u8; 4] = [b'P', b'K', 3, 4];
 const ASSINATURA_ZIP_VAZIO: [u8; 4] = [b'P', b'K', 5, 6];
 const TAMANHO_BUFFER: usize = 16 * 1024;
 const LIMITE_INICIAL_PROPORCAO: u64 = 64 * 1024;
+/// Limite minimo por entrada para checagem de proporcao individual, evitando falsos positivos
+/// em arquivos `.mcstructure` esparsos dentro de pacotes legitimos maiores.
+const LIMITE_INICIAL_PROPORCAO_ENTRADA: u64 = 2 * 1024 * 1024;
 const MODO_UNIX_TIPO_MASCARA: u32 = 0o170000;
 const MODO_UNIX_SYMLINK: u32 = 0o120000;
 
@@ -319,7 +322,7 @@ fn extrair_zip_para_pasta(
                     limites.max_bytes_descompactados
                 )));
             }
-            if bytes_entrada > LIMITE_INICIAL_PROPORCAO
+            if bytes_entrada > LIMITE_INICIAL_PROPORCAO_ENTRADA
                 && (comprimido_entrada == 0
                     || bytes_entrada > comprimido_entrada.saturating_mul(limites.max_proporcao_zip))
             {

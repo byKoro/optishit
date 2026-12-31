@@ -62,10 +62,15 @@ pub fn empacotar_e_verificar(
         }
     }
 
-    // Verifica reabrindo o zip final com o mesmo extrator seguro
+    // Verifica reabrindo o zip final com o mesmo extrator seguro.
+    // Desabilita apenas a razao de compressao na reabertura do proprio arquivo recem-gerado
+    // para que arquivos legitimos muito comprimiveis (ex.: .mcstructure) nao gerem falso positivo
+    // quando o 7-Zip -mx=9 comprime melhor que o zip de entrada.
+    let mut limites_reabertura = limites.clone();
+    limites_reabertura.max_proporcao_zip = u64::MAX;
     let verify_dir = criar_pasta_trabalho_interna(pasta_temp_base, "verify-zip")?;
     let _guard_v = PastaGuard(verify_dir.clone());
-    let reaberto = extrair_pacote(&saida_abs, &verify_dir, limites).map_err(|e| {
+    let reaberto = extrair_pacote(&saida_abs, &verify_dir, &limites_reabertura).map_err(|e| {
         ErroNucleo::VerificacaoFalhou(format!("zip final não pôde ser reaberto: {e}"))
     })?;
 
@@ -91,10 +96,20 @@ fn executar_7z_deflate(
         ErroNucleo::Empacotamento("caminho de saída contém caracteres não-UTF-8".to_string())
     })?;
 
-    // Sem shell: argumentos passados diretamente ao processo
+    // Sem shell: argumentos passados diretamente ao processo.
+    // `-mmt=off` mantem o uso de memoria baixo (uma thread) para maquinas de 2 GB.
     let output = Command::new(sete_zip)
         .current_dir(dir_origem)
-        .args(["a", "-tzip", "-mm=Deflate", "-mx=9", "--", saida_str, "."])
+        .args([
+            "a",
+            "-tzip",
+            "-mm=Deflate",
+            "-mx=9",
+            "-mmt=off",
+            "--",
+            saida_str,
+            ".",
+        ])
         .output()
         .map_err(|e| {
             ErroNucleo::Empacotamento(format!(

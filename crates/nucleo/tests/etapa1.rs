@@ -618,3 +618,65 @@ fn recusa_zips_maliciosos_e_marketplace() {
     let res_man = nucleo::pacote::carregar_manifestos(&ext.pasta_raiz, &ext.estrutura, 64);
     assert!(matches!(res_man, Err(ErroNucleo::MarketplaceDetectado(_))));
 }
+
+#[test]
+fn mcstructure_esparso_comprimido_pelo_7z_nao_gera_falso_positivo() {
+    let tmp = DirTemp::novo("mcstruct_esparso");
+    let entrada = tmp.path().join("esparso.mcpack");
+    let saida = tmp.path().join("esparso_opt.mcpack");
+    let manifest = manifesto_bp(
+        "55555555-5555-4555-8555-555555555555",
+        "66666666-6666-4666-8666-666666666666",
+        false,
+    );
+
+    // Arquivo .mcstructure legitimo (~800 KB de zeros) que comprime > 100:1 no 7-Zip -mx=9,
+    // acompanhado de dados pseudo-aleatorios incompressiveis (~200 KB) para que o zip total fique < 100:1.
+    let mcstruct = vec![0u8; 800 * 1024];
+    let mut ruido = vec![0u8; 200 * 1024];
+    let mut estado: u64 = 0x9E37_79B9_7F4A_7C15;
+    for b in &mut ruido {
+        estado = estado.wrapping_mul(6364136223846793005).wrapping_add(1);
+        *b = (estado >> 33) as u8;
+    }
+
+    escrever_zip(
+        &entrada,
+        &[
+            (
+                "manifest.json",
+                manifest.as_bytes(),
+                CompressionMethod::Stored,
+            ),
+            (
+                "structures/forja.mcstructure",
+                &mcstruct,
+                CompressionMethod::Stored,
+            ),
+            ("textures/ruido.bin", &ruido, CompressionMethod::Stored),
+        ],
+    );
+
+    let limites = Limites::default();
+    let sete_zip = localizar_sete_zip();
+    let rel = executar_pipeline_etapa1(
+        &entrada,
+        &saida,
+        &limites,
+        &sete_zip,
+        Compatibilidade::Compativel,
+    )
+    .expect("pipeline nao deve gerar falso positivo de bomba de zip");
+    assert!(saida.is_file());
+    assert!(rel.tamanho_saida_bytes < rel.tamanho_entrada_bytes);
+
+    // Confirma que o proprio pacote otimizado tambem pode ser reenviado e extraido com limites padrao
+    let re_dir = tmp.path().join("reextraido");
+    let re = extrair_pacote(&saida, &re_dir, &limites)
+        .expect("reupload do pacote otimizado deve passar nos limites padrao");
+    assert_eq!(re.arquivos_extraidos, 3);
+    assert_eq!(
+        fs::read(re_dir.join("structures/forja.mcstructure")).expect("ler mcstructure"),
+        mcstruct
+    );
+}
