@@ -20,6 +20,8 @@ pack_medicao_desempenho = "pack_medicao/desempenho"
 dir_cache_base = "/tmp/bot-otimizador-cache"
 # Executavel do esbuild (no Linux: "esbuild"; no Windows: caminho para esbuild.exe)
 esbuild = "esbuild"
+# Executavel do ffmpeg (opcional, usado apenas quando o usuario pede conversao .ogg com perda na Etapa 5)
+ffmpeg = "ffmpeg"
 
 [limites]
 # 50 MB (teto maximo mesmo se o Discord permitir mais)
@@ -72,3 +74,10 @@ modelo = "gemini-2.5-flash"
 enviar_nomes_arquivos = false
 timeout_seg = 15
 max_tokens = 600
+
+[arquivos_grandes]
+# Opcional: quando o addon otimizado exceder o limite de anexo do Discord, publica em link HTTPS temporario (24h).
+habilitado = false
+dir_publico = ""
+url_base = ""
+validade_horas = 24

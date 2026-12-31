@@ -19,6 +19,7 @@ pub struct CaminhosConfig {
     pub pack_medicao_desempenho: PathBuf,
     pub dir_cache_base: PathBuf,
     pub esbuild: PathBuf,
+    pub ffmpeg: PathBuf,
 }
 
 impl Default for CaminhosConfig {
@@ -43,6 +44,11 @@ impl Default for CaminhosConfig {
         } else {
             PathBuf::from("esbuild")
         };
+        let ffmpeg = if cfg!(windows) {
+            detectar_ffmpeg_windows().unwrap_or_else(|| PathBuf::from("ffmpeg.exe"))
+        } else {
+            PathBuf::from("ffmpeg")
+        };
         Self {
             sete_zip,
             bwrap: PathBuf::from("bwrap"),
@@ -52,6 +58,7 @@ impl Default for CaminhosConfig {
             pack_medicao_desempenho: PathBuf::from("pack_medicao/desempenho"),
             dir_cache_base,
             esbuild,
+            ffmpeg,
         }
     }
 }
@@ -122,6 +129,25 @@ impl Default for IaConfig {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ArquivosGrandesConfig {
+    pub habilitado: bool,
+    pub dir_publico: String,
+    pub url_base: String,
+    pub validade_horas: u64,
+}
+
+impl Default for ArquivosGrandesConfig {
+    fn default() -> Self {
+        Self {
+            habilitado: false,
+            dir_publico: String::new(),
+            url_base: String::new(),
+            validade_horas: 24,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     pub caminhos: CaminhosConfig,
@@ -129,6 +155,7 @@ pub struct Config {
     pub bot: BotConfig,
     pub servidor: ServidorConfig,
     pub ia: IaConfig,
+    pub arquivos_grandes: ArquivosGrandesConfig,
 }
 
 #[derive(Debug)]
@@ -176,7 +203,7 @@ impl Config {
                 }
                 secao = linha[1..linha.len() - 1].trim().to_string();
                 match secao.as_str() {
-                    "caminhos" | "limites" | "bot" | "ia" => {}
+                    "caminhos" | "limites" | "bot" | "ia" | "arquivos_grandes" => {}
                     outro => {
                         return Err(ErroConfig(format!(
                             "linha {num_linha}: seção desconhecida '[{outro}]'"
@@ -229,6 +256,9 @@ impl Config {
                 }
                 ("caminhos", "esbuild") => {
                     cfg.caminhos.esbuild = PathBuf::from(parse_string(valor, num_linha)?);
+                }
+                ("caminhos", "ffmpeg") => {
+                    cfg.caminhos.ffmpeg = PathBuf::from(parse_string(valor, num_linha)?);
                 }
                 ("limites", "max_upload_bytes") => {
                     cfg.limites.max_upload_bytes = parse_u64(valor, num_linha)?;
@@ -307,6 +337,18 @@ impl Config {
                 }
                 ("ia", "max_tokens") => {
                     cfg.ia.max_tokens = parse_u32(valor, num_linha)?;
+                }
+                ("arquivos_grandes", "habilitado") => {
+                    cfg.arquivos_grandes.habilitado = parse_bool(valor, num_linha)?;
+                }
+                ("arquivos_grandes", "dir_publico") => {
+                    cfg.arquivos_grandes.dir_publico = parse_string(valor, num_linha)?;
+                }
+                ("arquivos_grandes", "url_base") => {
+                    cfg.arquivos_grandes.url_base = parse_string(valor, num_linha)?;
+                }
+                ("arquivos_grandes", "validade_horas") => {
+                    cfg.arquivos_grandes.validade_horas = parse_u64(valor, num_linha)?;
                 }
                 _ => {
                     return Err(ErroConfig(format!(
@@ -440,6 +482,19 @@ fn detectar_sete_zip_windows() -> Option<PathBuf> {
 
 fn detectar_esbuild_windows() -> Option<PathBuf> {
     let candidatos = [r"C:\Users\Usuario\AppData\Local\Programs\esbuild\esbuild.exe"];
+    for c in candidatos {
+        let p = PathBuf::from(c);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn detectar_ffmpeg_windows() -> Option<PathBuf> {
+    let candidatos = [
+        r"C:\Users\Usuario\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.0.2-full_build\bin\ffmpeg.exe",
+    ];
     for c in candidatos {
         let p = PathBuf::from(c);
         if p.is_file() {

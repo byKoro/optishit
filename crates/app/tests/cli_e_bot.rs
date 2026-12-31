@@ -292,6 +292,8 @@ fn ia_config_payload_privado_url_e_escape() {
         }],
         teste_servidor: None,
         desempenho: None,
+        opcoes_perda: Default::default(),
+        amostras_perda: Vec::new(),
         resumo_ia: Some("Verifique @everyone e <@123>.".to_string()),
         aviso_obrigatorio: AVISO_OBRIGATORIO.to_string(),
     };
@@ -316,4 +318,38 @@ fn ia_config_payload_privado_url_e_escape() {
     assert!(md.contains("Resumo e próximos passos (gerado por IA)"));
     assert!(md.contains("Resumo seguro."));
     assert!(md.contains(AVISO_OBRIGATORIO));
+}
+
+#[test]
+fn arquivos_grandes_valida_https_gera_token_e_limpa_expirados() {
+    use app::arquivos_grandes::{publicar_arquivo_temporario, varrer_arquivos_grandes_expirados};
+    use app::config::ArquivosGrandesConfig;
+
+    let tmp = DirTemp::novo("grandes");
+    let origem = tmp.path().join("addon.mcaddon");
+    fs::write(&origem, b"PK\x03\x04conteudo").unwrap();
+    let pub_dir = tmp.path().join("pub");
+
+    let cfg_http = ArquivosGrandesConfig {
+        habilitado: true,
+        dir_publico: pub_dir.to_string_lossy().into_owned(),
+        url_base: "http://inseguro.local".to_string(),
+        validade_horas: 24,
+    };
+    assert!(publicar_arquivo_temporario(&cfg_http, &origem, "a.mcaddon").is_err());
+
+    let cfg_ok = ArquivosGrandesConfig {
+        habilitado: true,
+        dir_publico: pub_dir.to_string_lossy().into_owned(),
+        url_base: "https://arquivos.exemplo.com/opt".to_string(),
+        validade_horas: 24,
+    };
+    let url = publicar_arquivo_temporario(&cfg_ok, &origem, "meu addon!.mcaddon").unwrap();
+    assert!(url.starts_with("https://arquivos.exemplo.com/opt/"));
+    assert!(url.ends_with("/meu_addon_.mcaddon"));
+
+    let mut cfg_exp = cfg_ok.clone();
+    cfg_exp.validade_horas = 1;
+    varrer_arquivos_grandes_expirados(&cfg_exp);
+    assert_eq!(fs::read_dir(&pub_dir).unwrap().count(), 1);
 }

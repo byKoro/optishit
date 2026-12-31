@@ -166,6 +166,13 @@ pub fn montar_payload_resultados(rel: &Relatorio, incluir_nomes: bool) -> Value 
         "etapas": etapas,
         "teste_servidor_bds": teste_bds,
         "desempenho": desempenho,
+        "opcoes_perda": {
+            "paleta_256": rel.opcoes_perda.paleta_256,
+            "icone_128": rel.opcoes_perda.icone_128,
+            "audio_ogg_mono": rel.opcoes_perda.audio_ogg_mono,
+            "modo_maximo": rel.opcoes_perda.modo_maximo,
+            "qtd_amostras": rel.amostras_perda.len(),
+        },
         "problemas_por_gravidade": {
             "alta": contagem_alta,
             "media": contagem_media,

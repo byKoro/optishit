@@ -5,8 +5,8 @@ use std::process::ExitCode;
 
 use app::config::Config;
 use app::executor::{TrabalhoTemp, executar_isolado, rodar_modo_executor};
-use nucleo::Compatibilidade;
 use nucleo::relatorio::{ModoExecucao, renderizar_markdown, renderizar_resumo_discord};
+use nucleo::{Compatibilidade, OpcoesPerda};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -53,6 +53,12 @@ Uso:
         --relatorio <caminho.md>           Relatório Markdown
         --compatibilidade compativel|1.26.40+
         --config <caminho.toml>
+        --maximo                           Compressão máxima sem perda (mais lenta)
+        --perda-paleta                     Reduz PNGs para 256 cores (com perda, gera amostra)
+        --perda-icone                      Reduz pack_icon.png para 128x128 (com perda, gera amostra)
+        --perda-audio                      Converte .ogg para mono q2 via ffmpeg (com perda, gera amostra)
+        --perda-tudo                       Ativa --perda-paleta, --perda-icone e --perda-audio
+        --amostras <pasta>                 Onde salvar amostras antes/depois (opções com perda)
 
   bot-otimizador executor --entrada <arq> --saida <arq> --relatorio-json <arq> [opções]
       Subcomando interno usado pelo processo isolado (não recebe DISCORD_TOKEN)."
@@ -143,8 +149,10 @@ fn cmd_otimizar_ou_analisar(args: &[String], modo: ModoExecucao) -> Result<(), S
 
     let mut saida_opt: Option<PathBuf> = None;
     let mut relatorio_opt: Option<PathBuf> = None;
+    let mut amostras_opt: Option<PathBuf> = None;
     let mut cfg_flag: Option<PathBuf> = None;
     let mut compat = Compatibilidade::Compativel;
+    let mut opcoes_perda = OpcoesPerda::default();
 
     let mut i = 1usize;
     while i < args.len() {
@@ -163,6 +171,13 @@ fn cmd_otimizar_ou_analisar(args: &[String], modo: ModoExecucao) -> Result<(), S
                         "faltou caminho após --relatorio".to_string()
                     })?));
             }
+            "--amostras" => {
+                i += 1;
+                amostras_opt =
+                    Some(PathBuf::from(args.get(i).ok_or_else(|| {
+                        "faltou caminho após --amostras".to_string()
+                    })?));
+            }
             "--compatibilidade" => {
                 i += 1;
                 let v = args
@@ -176,6 +191,15 @@ fn cmd_otimizar_ou_analisar(args: &[String], modo: ModoExecucao) -> Result<(), S
                     args.get(i)
                         .ok_or_else(|| "faltou caminho após --config".to_string())?,
                 ));
+            }
+            "--maximo" => opcoes_perda.modo_maximo = true,
+            "--perda-paleta" => opcoes_perda.paleta_256 = true,
+            "--perda-icone" => opcoes_perda.icone_128 = true,
+            "--perda-audio" => opcoes_perda.audio_ogg_mono = true,
+            "--perda-tudo" => {
+                opcoes_perda.paleta_256 = true;
+                opcoes_perda.icone_128 = true;
+                opcoes_perda.audio_ogg_mono = true;
             }
             outro => return Err(format!("opção desconhecida para `otimizar`: '{outro}'")),
         }
@@ -214,6 +238,13 @@ fn cmd_otimizar_ou_analisar(args: &[String], modo: ModoExecucao) -> Result<(), S
 
     let trabalho = TrabalhoTemp::criar(&config.caminhos.dir_temporario)?;
     let saida_temp = trabalho.dir.join(format!("saida.{ext}"));
+    let amostras_final = if opcoes_perda.tem_alguma_perda() {
+        let p = amostras_opt.unwrap_or_else(|| dir_pai.join(format!("{stem}.amostras")));
+        std::fs::create_dir_all(&p).map_err(|e| format!("erro ao criar pasta de amostras: {e}"))?;
+        Some(std::fs::canonicalize(&p).unwrap_or(p))
+    } else {
+        None
+    };
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -228,6 +259,8 @@ fn cmd_otimizar_ou_analisar(args: &[String], modo: ModoExecucao) -> Result<(), S
         &saida_temp,
         compat,
         modo,
+        opcoes_perda,
+        amostras_final.as_deref(),
     ))?;
     rt.block_on(app::ia::enriquecer_relatorio_com_ia_se_ativo(
         &mut rel, &config.ia,
@@ -254,6 +287,11 @@ fn cmd_otimizar_ou_analisar(args: &[String], modo: ModoExecucao) -> Result<(), S
     println!("{}", renderizar_resumo_discord(&rel));
     println!("Arquivo gerado: {}", saida_final.display());
     println!("Relatório gerado: {}", relatorio_final.display());
+    if let Some(am_dir) = &amostras_final
+        && !rel.amostras_perda.is_empty()
+    {
+        println!("Amostras antes/depois: {}", am_dir.display());
+    }
     Ok(())
 }
 
@@ -264,6 +302,8 @@ fn cmd_executor(args: &[String]) -> Result<(), String> {
     let mut cfg_flag: Option<PathBuf> = None;
     let mut compat = Compatibilidade::Compativel;
     let mut modo = ModoExecucao::Otimizar;
+    let mut opcoes_perda = OpcoesPerda::default();
+    let mut amostras_dir: Option<PathBuf> = None;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -303,6 +343,17 @@ fn cmd_executor(args: &[String]) -> Result<(), String> {
                     .ok_or_else(|| "faltou valor após --modo".to_string())?;
                 modo = parse_modo(v)?;
             }
+            "--perda-paleta" => opcoes_perda.paleta_256 = true,
+            "--perda-icone" => opcoes_perda.icone_128 = true,
+            "--perda-audio" => opcoes_perda.audio_ogg_mono = true,
+            "--maximo" => opcoes_perda.modo_maximo = true,
+            "--amostras-dir" => {
+                i += 1;
+                amostras_dir =
+                    Some(PathBuf::from(args.get(i).ok_or_else(|| {
+                        "faltou caminho após --amostras-dir".to_string()
+                    })?));
+            }
             "--config" => {
                 i += 1;
                 cfg_flag = Some(PathBuf::from(
@@ -321,5 +372,14 @@ fn cmd_executor(args: &[String]) -> Result<(), String> {
         relatorio_json.ok_or_else(|| "parâmetro --relatorio-json obrigatório".to_string())?;
     let config = Config::carregar(cfg_flag.as_deref()).map_err(|e| e.to_string())?;
 
-    rodar_modo_executor(&entrada, &saida, &relatorio_json, &config, compat, modo)
+    rodar_modo_executor(
+        &entrada,
+        &saida,
+        &relatorio_json,
+        &config,
+        compat,
+        modo,
+        opcoes_perda,
+        amostras_dir.as_deref(),
+    )
 }

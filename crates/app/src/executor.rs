@@ -12,12 +12,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nucleo::pacote::{
-    carregar_manifestos, construir_inventario, empacotar_e_verificar, extrair_pacote,
+    carregar_manifestos, construir_inventario, empacotar_e_verificar_com_opcoes, extrair_pacote,
 };
-use nucleo::relatorio::{ModoExecucao, Relatorio, ResumoDesempenho, ResumoTesteServidor};
+use nucleo::relatorio::{
+    AmostraPerda, ModoExecucao, Relatorio, ResumoDesempenho, ResumoTesteServidor,
+};
 use nucleo::{
-    AVISO_OBRIGATORIO, Compatibilidade, ContextoEtapa, EtapaOtimizacao, Gravidade, Problema,
-    ResultadoEtapa, StatusEtapa, TipoEvidencia, copiar_diretorio, etapas, problemas, verificar,
+    AVISO_OBRIGATORIO, Compatibilidade, ContextoEtapa, EtapaOtimizacao, Gravidade, OpcoesPerda,
+    Problema, ResultadoEtapa, StatusEtapa, TipoEvidencia, copiar_diretorio, etapas, problemas,
+    verificar,
 };
 use tokio::process::Command;
 
@@ -99,6 +102,8 @@ pub struct ParametrosExecutor<'a> {
     pub relatorio_json: &'a Path,
     pub compatibilidade: Compatibilidade,
     pub modo: ModoExecucao,
+    pub opcoes_perda: OpcoesPerda,
+    pub amostras_dir: Option<&'a Path>,
 }
 
 /// Monta o comando para disparar o processo `executor` com ambiente limpo (sem `DISCORD_TOKEN`).
@@ -113,6 +118,8 @@ pub fn construir_comando_executor(params: &ParametrosExecutor<'_>) -> Command {
         relatorio_json,
         compatibilidade,
         modo,
+        opcoes_perda,
+        amostras_dir,
     } = *params;
     let compat_str = match compatibilidade {
         Compatibilidade::Compativel => "compativel",
@@ -167,6 +174,9 @@ pub fn construir_comando_executor(params: &ParametrosExecutor<'_>) -> Command {
                 .arg(&config.caminhos.dir_cache_base)
                 .arg(&config.caminhos.dir_cache_base);
         }
+        if let Some(am_dir) = amostras_dir {
+            c.arg("--bind").arg(am_dir).arg(am_dir);
+        }
         c.arg(exe);
         c
     };
@@ -188,6 +198,22 @@ pub fn construir_comando_executor(params: &ParametrosExecutor<'_>) -> Command {
         .arg(compat_str)
         .arg("--modo")
         .arg(modo_str);
+
+    if opcoes_perda.paleta_256 {
+        cmd.arg("--perda-paleta");
+    }
+    if opcoes_perda.icone_128 {
+        cmd.arg("--perda-icone");
+    }
+    if opcoes_perda.audio_ogg_mono {
+        cmd.arg("--perda-audio");
+    }
+    if opcoes_perda.modo_maximo {
+        cmd.arg("--maximo");
+    }
+    if let Some(am_dir) = amostras_dir {
+        cmd.arg("--amostras-dir").arg(am_dir);
+    }
 
     if let Some(cfg_p) = config_path {
         cmd.arg("--config").arg(cfg_p);
@@ -212,6 +238,7 @@ pub fn construir_comando_executor(params: &ParametrosExecutor<'_>) -> Command {
 }
 
 /// Executa o subcomando `executor` isolado, com timeout e validacao do JSON de retorno.
+#[allow(clippy::too_many_arguments)]
 pub async fn executar_isolado(
     config: &Config,
     config_path: Option<&Path>,
@@ -220,6 +247,8 @@ pub async fn executar_isolado(
     saida: &Path,
     compatibilidade: Compatibilidade,
     modo: ModoExecucao,
+    opcoes_perda: OpcoesPerda,
+    amostras_dir: Option<&Path>,
 ) -> Result<Relatorio, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("não foi possível localizar executável atual: {e}"))?;
@@ -235,6 +264,8 @@ pub async fn executar_isolado(
         relatorio_json: &relatorio_json,
         compatibilidade,
         modo,
+        opcoes_perda,
+        amostras_dir,
     });
 
     let mut child = cmd
@@ -312,6 +343,7 @@ pub async fn executar_isolado(
 /// Orquestra as etapas da Etapa 1 + Etapa 2 (`.brarchive` quando `Min12640` e
 /// comparacao antes/depois no Bedrock Dedicated Server quando `bds_dir` esta configurado),
 /// com rollback automatico por etapa se o servidor reprovar.
+#[allow(clippy::too_many_arguments)]
 pub fn rodar_modo_executor(
     entrada: &Path,
     saida: &Path,
@@ -319,8 +351,18 @@ pub fn rodar_modo_executor(
     config: &Config,
     compatibilidade: Compatibilidade,
     modo: ModoExecucao,
+    opcoes_perda: OpcoesPerda,
+    amostras_dir: Option<&Path>,
 ) -> Result<(), String> {
-    let rel = executar_pipeline_etapa2(entrada, saida, config, compatibilidade, modo)?;
+    let rel = executar_pipeline_etapa2(
+        entrada,
+        saida,
+        config,
+        compatibilidade,
+        modo,
+        opcoes_perda,
+        amostras_dir,
+    )?;
 
     let json =
         serde_json::to_vec(&rel).map_err(|e| format!("erro ao serializar relatório: {e}"))?;
@@ -337,6 +379,8 @@ fn executar_pipeline_etapa2(
     config: &Config,
     compatibilidade: Compatibilidade,
     modo: ModoExecucao,
+    opcoes_perda: OpcoesPerda,
+    amostras_dir: Option<&Path>,
 ) -> Result<Relatorio, String> {
     let tamanho_entrada_bytes = fs::metadata(entrada)
         .map_err(|e| format!("erro ao ler metadados de entrada: {e}"))?
@@ -483,9 +527,11 @@ fn executar_pipeline_etapa2(
             compatibilidade,
             problemas: &mut probs_json_png,
         };
-        etapas::EtapaPng
-            .executar(&mut ctx)
-            .map_err(|e| e.to_string())?
+        etapas::EtapaPngComOpcoes {
+            maximo: opcoes_perda.modo_maximo,
+        }
+        .executar(&mut ctx)
+        .map_err(|e| e.to_string())?
     };
     verificar::verificar_estrutura_e_manifestos(
         &dir_orig,
@@ -495,6 +541,51 @@ fn executar_pipeline_etapa2(
     )
     .map_err(|e| e.to_string())?;
     verificar::verificar_outros_arquivos(&dir_orig, &dir_json_png).map_err(|e| e.to_string())?;
+
+    // Etapas opcionais COM PERDA (Etapa 5 — somente quando o usuario pediu explicitamente)
+    let mut etapas_perda: Vec<ResultadoEtapa> = Vec::new();
+    let mut amostras_perda: Vec<AmostraPerda> = Vec::new();
+    if opcoes_perda.tem_alguma_perda() {
+        if opcoes_perda.paleta_256 {
+            let (rp, am) =
+                etapas::perda::otimizar_paleta_256(&dir_json_png, amostras_dir, &config.limites)
+                    .map_err(|e| e.to_string())?;
+            etapas_perda.push(rp);
+            if let Some(a) = am {
+                amostras_perda.push(a);
+            }
+        }
+        if opcoes_perda.icone_128 {
+            let (ri, am) =
+                etapas::perda::otimizar_icones_128(&dir_json_png, amostras_dir, &config.limites)
+                    .map_err(|e| e.to_string())?;
+            etapas_perda.push(ri);
+            if let Some(a) = am {
+                amostras_perda.push(a);
+            }
+        }
+        if opcoes_perda.audio_ogg_mono {
+            let (ra, am) = etapas::perda::otimizar_audio_ogg(
+                &dir_json_png,
+                amostras_dir,
+                &config.caminhos.ffmpeg,
+                Some(config.caminhos.bwrap.as_path()),
+                config.servidor.timeout_bds_seg,
+            )
+            .map_err(|e| e.to_string())?;
+            etapas_perda.push(ra);
+            if let Some(a) = am {
+                amostras_perda.push(a);
+            }
+        }
+        verificar::verificar_estrutura_e_manifestos(
+            &dir_orig,
+            &dir_json_png,
+            &extraido.estrutura,
+            config.limites.max_profundidade_json,
+        )
+        .map_err(|e| e.to_string())?;
+    }
 
     // Analise AST de scripts sempre roda em modo somente leitura (mesmo sem BDS)
     let _ = etapas::scripts::analisar_scripts_pasta(
@@ -761,6 +852,7 @@ fn executar_pipeline_etapa2(
             }
         }
     }
+    etapas_finais.extend(etapas_perda);
 
     // Registra erros pre-existentes encontrados no original como medida do BDS
     if let Some(ref ts) = teste_servidor_final {
@@ -815,13 +907,14 @@ fn executar_pipeline_etapa2(
     let (tamanho_saida_bytes, arquivos_depois, devolveu_original, motivo_original) =
         if let Some(dir_ok) = dir_aprovado {
             let inv_depois = construir_inventario(&dir_ok).map_err(|e| e.to_string())?;
-            let tam_emp = empacotar_e_verificar(
+            let tam_emp = empacotar_e_verificar_com_opcoes(
                 &dir_ok,
                 &extraido.estrutura,
                 saida,
                 &config.caminhos.sete_zip,
                 &dir_exec,
                 &config.limites,
+                opcoes_perda.modo_maximo,
             )
             .map_err(|e| e.to_string())?;
             verificacoes_ok.push("Zip final reaberto e comparado byte a byte".to_string());
@@ -870,6 +963,8 @@ fn executar_pipeline_etapa2(
         problemas: lista_problemas,
         teste_servidor: teste_servidor_final,
         desempenho: desempenho_final,
+        opcoes_perda,
+        amostras_perda,
         resumo_ia: None,
         aviso_obrigatorio: AVISO_OBRIGATORIO.to_string(),
     })

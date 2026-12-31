@@ -11,10 +11,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nucleo::Compatibilidade;
 use nucleo::relatorio::{
     ModoExecucao, escapar_discord, formatar_bytes, renderizar_markdown, renderizar_resumo_discord,
 };
+use nucleo::{Compatibilidade, OpcoesPerda};
 use tokio::sync::mpsc;
 use twilight_gateway::{Event, EventTypeFlags, Intents, Shard, ShardId, StreamExt as _};
 use twilight_http::Client as HttpClient;
@@ -46,6 +46,7 @@ struct TrabalhoFila {
     nome_entrada: String,
     compatibilidade: Compatibilidade,
     modo: ModoExecucao,
+    opcoes_perda: OpcoesPerda,
     recebido_em: Instant,
     interaction_token: String,
     application_id: Id<ApplicationMarker>,
@@ -100,8 +101,9 @@ pub async fn iniciar_bot(
         }
     });
 
-    // Tarefa periodica de limpeza de temporarios orfaos e janelas de rate limit
+    // Tarefa periodica de limpeza de temporarios orfaos, links expirados e janelas de rate limit
     let dir_temp_limpeza = config.caminhos.dir_temporario.clone();
+    let cfg_grandes_limpeza = config.arquivos_grandes.clone();
     let limitador_limpeza = Arc::clone(&limitador);
     tokio::spawn(async move {
         let mut intervalo = tokio::time::interval(INTERVALO_VARREDURA_ORFAOS);
@@ -109,6 +111,7 @@ pub async fn iniciar_bot(
         loop {
             intervalo.tick().await;
             varrer_temporarios_orfaos(&dir_temp_limpeza, IDADE_MAX_ORFAOS);
+            crate::arquivos_grandes::varrer_arquivos_grandes_expirados(&cfg_grandes_limpeza);
             if let Ok(mut lim) = limitador_limpeza.lock() {
                 lim.limpar_expirados(Instant::now());
             }
@@ -249,6 +252,22 @@ async fn registrar_comandos(
             options: None,
             required: Some(true),
         },
+        opcao_bool_opcional(
+            "maximo",
+            "Compressão máxima sem perda (mais lenta, sem alterar pixels ou som)",
+        ),
+        opcao_bool_opcional(
+            "perda_paleta",
+            "Com perda: reduz texturas PNG para 256 cores (gera amostra antes/depois)",
+        ),
+        opcao_bool_opcional(
+            "perda_icone",
+            "Com perda: reduz pack_icon.png para 128x128 (gera amostra antes/depois)",
+        ),
+        opcao_bool_opcional(
+            "perda_audio",
+            "Com perda: converte .ogg para mono qualidade 2 via ffmpeg (gera amostra)",
+        ),
     ];
 
     let client = http.interaction(app_id);
@@ -328,6 +347,7 @@ async fn tratar_interacao(
     let mut arquivo_id = None;
     let mut compat = Compatibilidade::Compativel;
     let mut confirmo_permissao = false;
+    let mut opcoes_perda = OpcoesPerda::default();
 
     for opt in &cmd.options {
         match (opt.name.as_str(), &opt.value) {
@@ -340,6 +360,10 @@ async fn tratar_interacao(
                 };
             }
             ("confirmo_permissao", CommandOptionValue::Boolean(b)) => confirmo_permissao = *b,
+            ("maximo", CommandOptionValue::Boolean(b)) => opcoes_perda.modo_maximo = *b,
+            ("perda_paleta", CommandOptionValue::Boolean(b)) => opcoes_perda.paleta_256 = *b,
+            ("perda_icone", CommandOptionValue::Boolean(b)) => opcoes_perda.icone_128 = *b,
+            ("perda_audio", CommandOptionValue::Boolean(b)) => opcoes_perda.audio_ogg_mono = *b,
             _ => {}
         }
     }
@@ -476,6 +500,7 @@ async fn tratar_interacao(
         nome_entrada: anexo.filename.clone(),
         compatibilidade: compat,
         modo,
+        opcoes_perda,
         recebido_em,
         interaction_token: interaction.token,
         application_id: interaction.application_id,
@@ -503,6 +528,14 @@ async fn processar_trabalho_fila(
         .unwrap_or("mcaddon");
     let arquivo_saida = job.trabalho.dir.join(format!("saida.{ext}"));
 
+    let amostras_dir = if job.opcoes_perda.tem_alguma_perda() {
+        let p = job.trabalho.dir.join("amostras");
+        let _ = std::fs::create_dir_all(&p);
+        Some(p)
+    } else {
+        None
+    };
+
     let res = executar_isolado(
         config,
         config_path,
@@ -511,6 +544,8 @@ async fn processar_trabalho_fila(
         &arquivo_saida,
         job.compatibilidade,
         job.modo,
+        job.opcoes_perda,
+        amostras_dir.as_deref(),
     )
     .await;
 
@@ -527,8 +562,26 @@ async fn processar_trabalho_fila(
             let addon_bytes_opt = match tokio::fs::read(&arquivo_saida).await {
                 Ok(b) if (b.len() as u64) <= job.attachment_size_limit => Some(b),
                 Ok(b) => {
+                    let extra_link = if config.arquivos_grandes.habilitado {
+                        match crate::arquivos_grandes::publicar_arquivo_temporario(
+                            &config.arquivos_grandes,
+                            &arquivo_saida,
+                            &nome_addon,
+                        ) {
+                            Ok(url) => format!(
+                                "\n\nLink temporário (válido por {} h): {url}",
+                                config.arquivos_grandes.validade_horas.max(1)
+                            ),
+                            Err(e) => format!(
+                                "\n\n> Não foi possível publicar link temporário: {}",
+                                escapar_discord(&e)
+                            ),
+                        }
+                    } else {
+                        String::new()
+                    };
                     let aviso = format!(
-                        "{resumo}\n\n> O arquivo otimizado ({}) excede o limite de anexo do Discord ({}) e não pôde ser anexado.",
+                        "{resumo}\n\n> O arquivo otimizado ({}) excede o limite de anexo do Discord ({}) e não pôde ser anexado.{extra_link}",
                         formatar_bytes(b.len() as u64),
                         formatar_bytes(job.attachment_size_limit)
                     );
@@ -542,6 +595,9 @@ async fn processar_trabalho_fila(
                         vec![Attachment::from_bytes(nome_md, md, 1)],
                     )
                     .await;
+                    if let Some(am_dir) = &amostras_dir {
+                        enviar_amostras_perda(http, &job, config, am_dir, &rel).await;
+                    }
                     return;
                 }
                 Err(_) => None,
@@ -598,6 +654,9 @@ async fn processar_trabalho_fila(
                     vec![Attachment::from_bytes(nome_addon, addon_bytes, 1)],
                 )
                 .await;
+            }
+            if let Some(am_dir) = &amostras_dir {
+                enviar_amostras_perda(http, &job, config, am_dir, &rel).await;
             }
         }
         Err(msg) => {
@@ -687,6 +746,69 @@ fn sanitizar_nome_saida(nome: &str, ext: &str) -> String {
         format!("addon_{ext}")
     } else {
         sem_ext
+    }
+}
+
+fn opcao_bool_opcional(nome: &str, descricao: &str) -> CommandOption {
+    CommandOption {
+        autocomplete: None,
+        channel_types: None,
+        choices: None,
+        description: descricao.to_string(),
+        description_localizations: None,
+        file_types: None,
+        kind: CommandOptionType::Boolean,
+        max_length: None,
+        max_value: None,
+        min_length: None,
+        min_value: None,
+        name: nome.to_string(),
+        name_localizations: None,
+        options: None,
+        required: Some(false),
+    }
+}
+
+async fn enviar_amostras_perda(
+    http: &HttpClient,
+    job: &TrabalhoFila,
+    config: &Config,
+    am_dir: &std::path::Path,
+    rel: &nucleo::relatorio::Relatorio,
+) {
+    if rel.amostras_perda.is_empty() {
+        return;
+    }
+    let mut anexos = Vec::new();
+    let mut soma = 0u64;
+    let mut id_seq = 1u64;
+    for a in &rel.amostras_perda {
+        for nome in [&a.arquivo_amostra_antes, &a.arquivo_amostra_depois] {
+            let Ok(bytes) = tokio::fs::read(am_dir.join(nome)).await else {
+                continue;
+            };
+            let len = bytes.len() as u64;
+            if len > job.attachment_size_limit
+                || soma + len + 16_384 > config.bot.limite_requisicao_discord_bytes
+            {
+                continue;
+            }
+            soma += len;
+            anexos.push(Attachment::from_bytes(nome.clone(), bytes, id_seq));
+            id_seq += 1;
+        }
+    }
+    if !anexos.is_empty() {
+        enviar_mensagem_ou_followup(
+            http,
+            job.application_id,
+            &job.interaction_token,
+            job.channel_id,
+            job.recebido_em,
+            "**Amostras antes/depois (opções com perda):** inspecione as imagens e ouça os áudios antes de publicar.",
+            anexos,
+        )
+        .await;
     }
 }
 
