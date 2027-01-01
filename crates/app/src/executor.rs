@@ -29,7 +29,82 @@ use crate::config::Config;
 /// Limite maximo para o JSON de relatorio devolvido pelo `executor` (tratado como nao confiavel).
 const MAX_BYTES_RELATORIO_JSON: u64 = 4 * 1024 * 1024;
 const PREFIXO_JOB: &str = "job-";
+const PREFIXO_PROGRESSO: &str = "OPTISHIT_PROGRESS:";
 static CONTADOR_JOB: AtomicU64 = AtomicU64::new(0);
+
+/// Estagios fixos emitidos pelo `executor` para atualizar a barra de progresso no Discord.
+/// Nunca transporta strings vindas do addon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EstagioProgresso {
+    Extraindo,
+    BdsOriginal,
+    JsonPng,
+    MidiaPerda,
+    Scripts,
+    Brarchive,
+    BdsOtimizado,
+    Empacotando,
+}
+
+impl EstagioProgresso {
+    pub fn codigo(self) -> &'static str {
+        match self {
+            Self::Extraindo => "extraindo",
+            Self::BdsOriginal => "bds_original",
+            Self::JsonPng => "json_png",
+            Self::MidiaPerda => "midia_perda",
+            Self::Scripts => "scripts",
+            Self::Brarchive => "brarchive",
+            Self::BdsOtimizado => "bds_otimizado",
+            Self::Empacotando => "empacotando",
+        }
+    }
+
+    pub fn percentual(self) -> u8 {
+        match self {
+            Self::Extraindo => 10,
+            Self::BdsOriginal => 25,
+            Self::JsonPng => 45,
+            Self::MidiaPerda => 55,
+            Self::Scripts => 65,
+            Self::Brarchive => 75,
+            Self::BdsOtimizado => 85,
+            Self::Empacotando => 95,
+        }
+    }
+
+    pub fn descricao(self) -> &'static str {
+        match self {
+            Self::Extraindo => "Extraindo e validando o pacote...",
+            Self::BdsOriginal => "Testando addon original no servidor Bedrock...",
+            Self::JsonPng => "Otimizando JSON e PNG sem perda...",
+            Self::MidiaPerda => "Aplicando otimizações com perda e gerando amostras...",
+            Self::Scripts => "Analisando e agrupando scripts...",
+            Self::Brarchive => "Consolidando pastas e gerando .brarchive...",
+            Self::BdsOtimizado => "Validando addon otimizado no servidor Bedrock...",
+            Self::Empacotando => "Empacotando zip final e verificando integridade...",
+        }
+    }
+
+    pub fn from_linha(linha: &str) -> Option<Self> {
+        let codigo = linha.trim().strip_prefix(PREFIXO_PROGRESSO)?;
+        match codigo {
+            "extraindo" => Some(Self::Extraindo),
+            "bds_original" => Some(Self::BdsOriginal),
+            "json_png" => Some(Self::JsonPng),
+            "midia_perda" => Some(Self::MidiaPerda),
+            "scripts" => Some(Self::Scripts),
+            "brarchive" => Some(Self::Brarchive),
+            "bds_otimizado" => Some(Self::BdsOtimizado),
+            "empacotando" => Some(Self::Empacotando),
+            _ => None,
+        }
+    }
+}
+
+fn emitir_progresso(estagio: EstagioProgresso) {
+    eprintln!("{PREFIXO_PROGRESSO}{}", estagio.codigo());
+}
 
 /// Pasta descartavel com remocao garantida ao sair de escopo (inclusive em erro).
 pub struct TrabalhoTemp {
@@ -265,6 +340,35 @@ pub async fn executar_isolado(
     opcoes_perda: OpcoesPerda,
     amostras_dir: Option<&Path>,
 ) -> Result<Relatorio, String> {
+    executar_isolado_com_progresso(
+        config,
+        config_path,
+        job_dir,
+        entrada,
+        saida,
+        compatibilidade,
+        modo,
+        opcoes_perda,
+        amostras_dir,
+        None,
+    )
+    .await
+}
+
+/// Executa o subcomando `executor` isolado emitindo estagios fixos de progresso via canal opcional.
+#[allow(clippy::too_many_arguments)]
+pub async fn executar_isolado_com_progresso(
+    config: &Config,
+    config_path: Option<&Path>,
+    job_dir: &Path,
+    entrada: &Path,
+    saida: &Path,
+    compatibilidade: Compatibilidade,
+    modo: ModoExecucao,
+    opcoes_perda: OpcoesPerda,
+    amostras_dir: Option<&Path>,
+    tx_progresso: Option<tokio::sync::mpsc::UnboundedSender<EstagioProgresso>>,
+) -> Result<Relatorio, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("não foi possível localizar executável atual: {e}"))?;
     let relatorio_json = job_dir.join("relatorio.json");
@@ -287,6 +391,30 @@ pub async fn executar_isolado(
         .spawn()
         .map_err(|e| format!("falha ao iniciar processo executor isolado: {e}"))?;
 
+    let stderr_handle = child.stderr.take().map(|se| {
+        tokio::spawn(async move {
+            let mut reader = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(se));
+            let mut erro_buf = String::new();
+            while let Ok(Some(linha)) = reader.next_line().await {
+                if let Some(est) = EstagioProgresso::from_linha(&linha) {
+                    if let Some(tx) = &tx_progresso {
+                        let _ = tx.send(est);
+                    }
+                    continue;
+                }
+                if erro_buf.len() < 2048 {
+                    if !erro_buf.is_empty() {
+                        erro_buf.push('\n');
+                    }
+                    let rest = 2048 - erro_buf.len();
+                    let trecho: String = linha.chars().take(rest).collect();
+                    erro_buf.push_str(&trecho);
+                }
+            }
+            erro_buf
+        })
+    });
+
     let timeout_base = match modo {
         ModoExecucao::Otimizar => config.limites.timeout_otimizar_seg,
         ModoExecucao::Analisar => config.servidor.timeout_analisar_seg,
@@ -295,6 +423,9 @@ pub async fn executar_isolado(
     let status = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(res) => res.map_err(|e| format!("falha ao aguardar executor: {e}"))?,
         Err(_) => {
+            if let Some(h) = stderr_handle {
+                h.abort();
+            }
             let _ = child.kill().await;
             let _ = child.wait().await;
             return Err(format!(
@@ -304,17 +435,18 @@ pub async fn executar_isolado(
         }
     };
 
+    let stderr_buf = match stderr_handle {
+        Some(h) => tokio::time::timeout(Duration::from_millis(300), h)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        None => String::new(),
+    };
+
     if !status.success() {
-        let mut stderr_buf = String::new();
-        if let Some(se) = child.stderr.take() {
-            let mut limited = Vec::new();
-            let _ = tokio::io::AsyncReadExt::read_to_end(
-                &mut tokio::io::AsyncReadExt::take(se, 2048),
-                &mut limited,
-            )
-            .await;
-            stderr_buf = String::from_utf8_lossy(&limited).trim().to_string();
-        }
         return Err(if stderr_buf.is_empty() {
             format!("executor terminou com código {:?}", status.code())
         } else {
@@ -416,6 +548,7 @@ fn executar_pipeline_etapa2(
     let _guard = GuardDir(dir_exec.clone());
 
     let dir_orig = dir_exec.join("original");
+    emitir_progresso(EstagioProgresso::Extraindo);
     let extraido =
         extrair_pacote(entrada, &dir_orig, &config.limites).map_err(|e| e.to_string())?;
     let manifestos = carregar_manifestos(
@@ -474,6 +607,7 @@ fn executar_pipeline_etapa2(
     let mut baseline_bds: Option<(servidor::ExecucaoBds, servidor::ExecucaoBds)> = None;
     let mut bds_nao_testado: Option<String> = None;
     if let Some(bds) = bds_dir_ativo {
+        emitir_progresso(EstagioProgresso::BdsOriginal);
         let cfg_bds = servidor::ConfigExecucaoBds {
             bds_dir: bds,
             dir_exec_base: &dir_exec,
@@ -510,6 +644,7 @@ fn executar_pipeline_etapa2(
     let mut probs_json_png = Vec::new();
 
     let dir_json = dir_exec.join("snap_json");
+    emitir_progresso(EstagioProgresso::JsonPng);
     copiar_diretorio(&dir_orig, &dir_json).map_err(|e| e.to_string())?;
     let res_json = {
         let mut ctx = ContextoEtapa {
@@ -561,6 +696,7 @@ fn executar_pipeline_etapa2(
     let mut etapas_perda: Vec<ResultadoEtapa> = Vec::new();
     let mut amostras_perda: Vec<AmostraPerda> = Vec::new();
     if opcoes_perda.tem_alguma_perda() {
+        emitir_progresso(EstagioProgresso::MidiaPerda);
         if opcoes_perda.paleta_256 {
             let (rp, am) =
                 etapas::perda::otimizar_paleta_256(&dir_json_png, amostras_dir, &config.limites)
@@ -614,6 +750,7 @@ fn executar_pipeline_etapa2(
     // desativa scripts PRIMEIRO, depois .brarchive, depois PNG, mantendo JSON por ultimo).
     let mut planos: Vec<(PathBuf, Vec<ResultadoEtapa>)> = Vec::new();
     let res_scripts_opt = if baseline_bds.is_some() {
+        emitir_progresso(EstagioProgresso::Scripts);
         let dir_scripts = dir_exec.join("snap_scripts");
         copiar_diretorio(&dir_json_png, &dir_scripts).map_err(|e| e.to_string())?;
         let mut probs_descartaveis = Vec::new();
@@ -636,6 +773,7 @@ fn executar_pipeline_etapa2(
         && res_sc.status == StatusEtapa::Aplicada
     {
         if quer_br {
+            emitir_progresso(EstagioProgresso::Brarchive);
             if baseline_bds.is_some() {
                 let dir_sc_flat = dir_exec.join("snap_scripts_flat_br");
                 copiar_diretorio(dir_sc, &dir_sc_flat).map_err(|e| e.to_string())?;
@@ -708,6 +846,7 @@ fn executar_pipeline_etapa2(
     };
 
     if quer_br {
+        emitir_progresso(EstagioProgresso::Brarchive);
         if baseline_bds.is_some() {
             let dir_flat = dir_exec.join("snap_flat_br");
             copiar_diretorio(&dir_json_png, &dir_flat).map_err(|e| e.to_string())?;
@@ -771,6 +910,9 @@ fn executar_pipeline_etapa2(
     let mut desempenho_final: Option<ResumoDesempenho> = None;
     let mut motivo_fallback: Option<String> = None;
 
+    if baseline_bds.is_some() {
+        emitir_progresso(EstagioProgresso::BdsOtimizado);
+    }
     for (idx_plano, (dir_cand, resultados_plano)) in planos.into_iter().enumerate() {
         // Se nao ha baseline do BDS, aceita o primeiro plano valido por conteudo
         let Some((ref o1, ref o2)) = baseline_bds else {
@@ -992,6 +1134,7 @@ fn executar_pipeline_etapa2(
 
     let (tamanho_saida_bytes, arquivos_depois, devolveu_original, motivo_original) =
         if let Some(dir_ok) = dir_aprovado {
+            emitir_progresso(EstagioProgresso::Empacotando);
             let inv_depois = construir_inventario(&dir_ok).map_err(|e| e.to_string())?;
             let tam_emp = empacotar_e_verificar_com_opcoes(
                 &dir_ok,
@@ -1078,5 +1221,35 @@ struct GuardDir(PathBuf);
 impl Drop for GuardDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn estagio_progresso_parse_estrito_e_rejeita_lixo() {
+        assert_eq!(
+            EstagioProgresso::from_linha("OPTISHIT_PROGRESS:extraindo"),
+            Some(EstagioProgresso::Extraindo)
+        );
+        assert_eq!(
+            EstagioProgresso::from_linha("  OPTISHIT_PROGRESS:bds_otimizado\r\n"),
+            Some(EstagioProgresso::BdsOtimizado)
+        );
+        assert_eq!(
+            EstagioProgresso::from_linha("OPTISHIT_PROGRESS:empacotando"),
+            Some(EstagioProgresso::Empacotando)
+        );
+        assert_eq!(
+            EstagioProgresso::from_linha("OPTISHIT_PROGRESS:invalido"),
+            None
+        );
+        assert_eq!(
+            EstagioProgresso::from_linha("erro: OPTISHIT_PROGRESS:extraindo"),
+            None
+        );
+        assert_eq!(EstagioProgresso::from_linha("@everyone fake"), None);
     }
 }

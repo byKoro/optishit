@@ -32,12 +32,15 @@ use twilight_model::id::Id;
 use twilight_model::id::marker::{ApplicationMarker, ChannelMarker, GuildMarker, UserMarker};
 
 use crate::config::Config;
-use crate::executor::{TrabalhoTemp, executar_isolado, varrer_temporarios_orfaos};
+use crate::executor::{
+    EstagioProgresso, TrabalhoTemp, executar_isolado_com_progresso, varrer_temporarios_orfaos,
+};
 use crate::fila::{ContadorFila, LimitadorTaxa};
 
 const LIMITE_TOKEN_INTERACAO: Duration = Duration::from_secs(14 * 60);
 const INTERVALO_VARREDURA_ORFAOS: Duration = Duration::from_secs(15 * 60);
 const IDADE_MAX_ORFAOS: Duration = Duration::from_secs(60 * 60);
+const INTERVALO_MIN_PROGRESSO: Duration = Duration::from_millis(1200);
 const MAX_CONTEUDO_DISCORD: usize = 1950;
 
 struct TrabalhoFila {
@@ -51,6 +54,7 @@ struct TrabalhoFila {
     interaction_token: String,
     application_id: Id<ApplicationMarker>,
     user_id: Option<Id<UserMarker>>,
+    guild_id: Option<Id<GuildMarker>>,
     channel_id: Option<Id<ChannelMarker>>,
     attachment_size_limit: u64,
 }
@@ -454,12 +458,12 @@ async fn tratar_interacao(
     };
 
     let nome_seguro = escapar_discord(&anexo.filename);
-    // Resposta imediata efemera (meta < 3 s) para nao expor o addon em chat publico
+    // Resposta imediata efemera (meta < 3 s) com barra de loading inicial
     responder_texto_imediato(
         &http,
         &interaction,
         format!(
-            "Recebido `{nome_seguro}` ({}). Posição na fila: **#{posicao}**.\nVou enviar o addon otimizado, o relatório e eventuais amostras no seu **privado (DM)** assim que terminar.",
+            "⏳ Recebido `{nome_seguro}` ({}) — Posição na fila: **#{posicao}**\n`[░░░░░░░░░░] 0%` — Na fila...\n_Vou enviar o addon otimizado e o relatório no seu **privado (DM)** assim que terminar._",
             formatar_bytes(anexo.size)
         ),
         true,
@@ -506,6 +510,7 @@ async fn tratar_interacao(
         interaction_token: interaction.token,
         application_id: interaction.application_id,
         user_id: usuario_opt,
+        guild_id: interaction.guild_id,
         channel_id: interaction.channel.as_ref().map(|c| c.id),
         attachment_size_limit: interaction.attachment_size_limit,
     };
@@ -518,7 +523,7 @@ async fn tratar_interacao(
 }
 
 async fn processar_trabalho_fila(
-    http: &HttpClient,
+    http: &Arc<HttpClient>,
     config: &Config,
     config_path: Option<&std::path::Path>,
     job: TrabalhoFila,
@@ -538,7 +543,64 @@ async fn processar_trabalho_fila(
         None
     };
 
-    let res = executar_isolado(
+    let nome_seguro = escapar_discord(&job.nome_entrada);
+    atualizar_progresso_interacao(
+        http,
+        job.application_id,
+        &job.interaction_token,
+        job.recebido_em,
+        &formatar_progresso_discord(&nome_seguro, 5, "Iniciando otimização isolada..."),
+    )
+    .await;
+
+    let (tx_prog, mut rx_prog) = mpsc::unbounded_channel::<EstagioProgresso>();
+    let http_prog = Arc::clone(http);
+    let app_id_prog = job.application_id;
+    let token_prog = job.interaction_token.clone();
+    let recebido_prog = job.recebido_em;
+    let nome_prog = nome_seguro.clone();
+    let tarefa_progresso = tokio::spawn(async move {
+        let mut ultimo_envio: Option<Instant> = None;
+        let mut ultimo_estagio: Option<EstagioProgresso> = None;
+        let mut pendente: Option<EstagioProgresso> = None;
+
+        while let Some(est) = rx_prog.recv().await {
+            if ultimo_estagio == Some(est) {
+                continue;
+            }
+            let pode_enviar = ultimo_envio
+                .map(|t| t.elapsed() >= INTERVALO_MIN_PROGRESSO)
+                .unwrap_or(true);
+            if pode_enviar {
+                atualizar_progresso_interacao(
+                    &http_prog,
+                    app_id_prog,
+                    &token_prog,
+                    recebido_prog,
+                    &formatar_progresso_discord(&nome_prog, est.percentual(), est.descricao()),
+                )
+                .await;
+                ultimo_envio = Some(Instant::now());
+                ultimo_estagio = Some(est);
+                pendente = None;
+            } else {
+                pendente = Some(est);
+            }
+        }
+
+        if let Some(est) = pendente {
+            atualizar_progresso_interacao(
+                &http_prog,
+                app_id_prog,
+                &token_prog,
+                recebido_prog,
+                &formatar_progresso_discord(&nome_prog, est.percentual(), est.descricao()),
+            )
+            .await;
+        }
+    });
+
+    let res = executar_isolado_com_progresso(
         config,
         config_path,
         &job.trabalho.dir,
@@ -548,19 +610,32 @@ async fn processar_trabalho_fila(
         job.modo,
         job.opcoes_perda,
         amostras_dir.as_deref(),
+        Some(tx_prog),
     )
     .await;
+    let _ = tarefa_progresso.await;
 
     match res {
         Ok(mut rel) => {
             rel.nome_entrada = job.nome_entrada.clone();
+            atualizar_progresso_interacao(
+                http,
+                job.application_id,
+                &job.interaction_token,
+                job.recebido_em,
+                &formatar_progresso_discord(
+                    &nome_seguro,
+                    98,
+                    "Gerando relatório e enviando no seu privado...",
+                ),
+            )
+            .await;
             crate::ia::enriquecer_relatorio_com_ia_se_ativo(&mut rel, &config.ia).await;
             let resumo = truncar_texto(&renderizar_resumo_discord(&rel), MAX_CONTEUDO_DISCORD);
             let md = renderizar_markdown(&rel).into_bytes();
             let nome_base = sanitizar_nome_saida(&job.nome_entrada, ext);
             let nome_md = format!("{nome_base}.relatorio.md");
             let nome_addon = format!("{nome_base}.otimizado.{ext}");
-            let nome_seguro = escapar_discord(&job.nome_entrada);
 
             // Abre DM do usuario uma unica vez para envio privado (addon nunca vai para chat publico)
             let dm_channel_id = abrir_canal_dm(http, job.user_id).await;
@@ -688,18 +763,22 @@ async fn processar_trabalho_fila(
         }
         Err(msg) => {
             let texto = format!(
-                "Não foi possível otimizar `{}`:\n```\n{}\n```",
-                escapar_discord(&job.nome_entrada),
+                "❌ Não foi possível otimizar `{nome_seguro}`:\n```\n{}\n```",
                 escapar_discord(&msg)
             );
+            let texto_truncado = truncar_texto(&texto, MAX_CONTEUDO_DISCORD);
+            if job.recebido_em.elapsed() < LIMITE_TOKEN_INTERACAO
+                && http
+                    .interaction(job.application_id)
+                    .update_response(&job.interaction_token)
+                    .content(Some(&texto_truncado))
+                    .await
+                    .is_ok()
+            {
+                return;
+            }
             let dm_channel_id = abrir_canal_dm(http, job.user_id).await;
-            let _ = enviar_efemero_ou_dm(
-                http,
-                &job,
-                dm_channel_id,
-                &truncar_texto(&texto, MAX_CONTEUDO_DISCORD),
-            )
-            .await;
+            let _ = enviar_efemero_ou_dm(http, &job, dm_channel_id, &texto_truncado).await;
         }
     }
     // `job.trabalho` e descartado aqui -> pasta temporaria removida imediatamente
@@ -817,6 +896,34 @@ async fn enviar_efemero_ou_dm(
     false
 }
 
+fn formatar_progresso_discord(nome_seguro: &str, pct: u8, descricao: &str) -> String {
+    let pct_clamped = pct.min(100);
+    let cheios = (pct_clamped as usize) / 10;
+    let vazios = 10usize.saturating_sub(cheios);
+    let barra = format!("{}{}", "█".repeat(cheios), "░".repeat(vazios));
+    format!(
+        "⏳ Otimizando `{nome_seguro}`\n`[{barra}] {pct_clamped}%` — {descricao}\n_O resultado será enviado no seu privado (DM)._"
+    )
+}
+
+async fn atualizar_progresso_interacao(
+    http: &HttpClient,
+    app_id: Id<ApplicationMarker>,
+    token: &str,
+    recebido_em: Instant,
+    conteudo: &str,
+) {
+    if recebido_em.elapsed() >= LIMITE_TOKEN_INTERACAO {
+        return;
+    }
+    let texto = truncar_texto(conteudo, MAX_CONTEUDO_DISCORD);
+    let _ = http
+        .interaction(app_id)
+        .update_response(token)
+        .content(Some(&texto))
+        .await;
+}
+
 async fn notificar_pos_envio(
     http: &HttpClient,
     job: &TrabalhoFila,
@@ -825,27 +932,68 @@ async fn notificar_pos_envio(
     falhou_tudo: bool,
 ) {
     let sem_mencoes = AllowedMentions::default();
-    if enviou_por_dm && job.recebido_em.elapsed() < LIMITE_TOKEN_INTERACAO {
-        let client = http.interaction(job.application_id);
-        let msg = format!(
-            "✅ Pronto! Enviei o addon otimizado e o relatório de `{nome_seguro}` no seu **privado (DM)**."
-        );
-        let _ = client
-            .create_followup(&job.interaction_token)
-            .flags(MessageFlags::EPHEMERAL)
-            .content(&truncar_texto(&msg, MAX_CONTEUDO_DISCORD))
-            .allowed_mentions(Some(&sem_mencoes))
-            .await;
-    } else if falhou_tudo && let Some(cid) = job.channel_id {
+    if enviou_por_dm {
+        atualizar_progresso_interacao(
+            http,
+            job.application_id,
+            &job.interaction_token,
+            job.recebido_em,
+            &format!(
+                "✅ Concluído! `[██████████] 100%`\nEnviei o addon otimizado e o relatório de `{nome_seguro}` no seu **privado (DM)**."
+            ),
+        )
+        .await;
+
+        if job.guild_id.is_some()
+            && let Some(cid) = job.channel_id
+            && let Some(uid) = job.user_id
+        {
+            let apenas_usuario = AllowedMentions {
+                users: vec![uid],
+                ..AllowedMentions::default()
+            };
+            let msg_chat = format!("✅ Seu addon foi enviado no privado <@{}>!", uid.get());
+            let _ = http
+                .create_message(cid)
+                .content(&msg_chat)
+                .allowed_mentions(Some(&apenas_usuario))
+                .await;
+        }
+    } else if !falhou_tudo {
+        atualizar_progresso_interacao(
+            http,
+            job.application_id,
+            &job.interaction_token,
+            job.recebido_em,
+            "✅ Concluído! `[██████████] 100%` — Entregue abaixo em mensagem privada (só você vê).",
+        )
+        .await;
+    } else if let Some(cid) = job.channel_id {
         // Sem anexo nenhum: apenas avisa para habilitar DMs e tentar novamente
-        let aviso = format!(
-            "Não consegui enviar o resultado de `{nome_seguro}` no privado (verifique se suas DMs de membros do servidor estão abertas) e o tempo da interação expirou. Tente novamente."
-        );
-        let _ = http
-            .create_message(cid)
-            .content(&truncar_texto(&aviso, MAX_CONTEUDO_DISCORD))
-            .allowed_mentions(Some(&sem_mencoes))
-            .await;
+        if let Some(uid) = job.user_id {
+            let apenas_usuario = AllowedMentions {
+                users: vec![uid],
+                ..AllowedMentions::default()
+            };
+            let aviso = format!(
+                "Não consegui enviar o resultado no privado <@{}> (verifique se suas DMs de membros do servidor estão abertas) e o tempo da interação expirou. Tente novamente.",
+                uid.get()
+            );
+            let _ = http
+                .create_message(cid)
+                .content(&truncar_texto(&aviso, MAX_CONTEUDO_DISCORD))
+                .allowed_mentions(Some(&apenas_usuario))
+                .await;
+        } else {
+            let aviso = format!(
+                "Não consegui enviar o resultado de `{nome_seguro}` no privado (verifique se suas DMs de membros do servidor estão abertas) e o tempo da interação expirou. Tente novamente."
+            );
+            let _ = http
+                .create_message(cid)
+                .content(&truncar_texto(&aviso, MAX_CONTEUDO_DISCORD))
+                .allowed_mentions(Some(&sem_mencoes))
+                .await;
+        }
     }
 }
 
