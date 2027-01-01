@@ -2,6 +2,7 @@
 
 pub mod brarchive;
 pub mod json;
+pub mod pastas;
 pub mod perda;
 pub mod png;
 pub mod scripts;

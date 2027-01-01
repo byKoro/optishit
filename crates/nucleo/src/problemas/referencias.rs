@@ -103,7 +103,9 @@ impl RegraProblema for RegraReferenciasEUnused {
                         }
                         let base_rel = join_rp(&p_norm);
                         texturas_referenciadas.insert(normalizar_chave(&base_rel));
-                        if !existe_textura(&base_rel, &arquivos_set) {
+                        if !existe_textura(&base_rel, &arquivos_set)
+                            && !eh_textura_provavelmente_vanilla(&p_norm)
+                        {
                             refs_ausentes += 1;
                             if refs_ausentes <= MAX_ITENS_REF_AUSENTE {
                                 out.push(Problema {
@@ -140,7 +142,9 @@ impl RegraProblema for RegraReferenciasEUnused {
                                 }
                                 let base_rel = join_rp(&p_norm);
                                 sons_referenciados.insert(normalizar_chave(&base_rel));
-                                if !existe_som(&base_rel, &arquivos_set) {
+                                if !existe_som(&base_rel, &arquivos_set)
+                                    && !eh_som_provavelmente_vanilla(&p_norm)
+                                {
                                     refs_ausentes += 1;
                                     if refs_ausentes <= MAX_ITENS_REF_AUSENTE {
                                         out.push(Problema {
@@ -327,5 +331,175 @@ fn existe_som(base_rel: &str, arquivos: &HashSet<String>) -> bool {
             return true;
         }
     }
+    false
+}
+
+fn eh_som_provavelmente_vanilla(p_norm: &str) -> bool {
+    let p = normalizar_chave(p_norm);
+    const PREFIXOS_SOM_VANILLA: &[&str] = &[
+        "sounds/note/",
+        "sounds/random/",
+        "sounds/mob/",
+        "sounds/dig/",
+        "sounds/step/",
+        "sounds/damage/",
+        "sounds/fire/",
+        "sounds/liquid/",
+        "sounds/portal/",
+        "sounds/tile/",
+        "sounds/minecart/",
+        "sounds/ambient/",
+        "sounds/music/",
+        "sounds/block/",
+        "sounds/item/",
+        "sounds/ui/",
+        "sounds/weather/",
+        "sounds/beacon/",
+        "sounds/bubble/",
+        "sounds/camera/",
+        "sounds/conduit/",
+        "sounds/crossbow/",
+        "sounds/elytra/",
+        "sounds/horn/",
+        "sounds/jump/",
+        "sounds/land/",
+        "sounds/leashknot/",
+        "sounds/lodestone/",
+        "sounds/mace/",
+        "sounds/ominous/",
+        "sounds/pick_berries/",
+        "sounds/raid/",
+        "sounds/record/",
+        "sounds/respawn_anchor/",
+        "sounds/smithing_table/",
+        "sounds/trial_spawner/",
+        "sounds/use/",
+        "sounds/vault/",
+        "sounds/vr/",
+    ];
+    PREFIXOS_SOM_VANILLA.iter().any(|pref| p.starts_with(pref))
+}
+
+fn eh_textura_provavelmente_vanilla(p_norm: &str) -> bool {
+    let p = normalizar_chave(p_norm);
+    const PREFIXOS_ENTIDADE_VANILLA: &[&str] = &[
+        "textures/entity/steve",
+        "textures/entity/alex",
+        "textures/entity/creeper/",
+        "textures/entity/skeleton/",
+        "textures/entity/slime/",
+        "textures/entity/illager/",
+        "textures/entity/ghast/",
+        "textures/entity/hoglin/",
+        "textures/entity/iron_golem/",
+        "textures/entity/piglin/",
+        "textures/entity/shulker/",
+        "textures/entity/breeze/",
+        "textures/entity/creaking/",
+        "textures/entity/zombie/",
+        "textures/entity/spider/",
+        "textures/entity/enderman/",
+        "textures/entity/warden/",
+        "textures/entity/wither/",
+        "textures/entity/dragon/",
+        "textures/entity/villager2/",
+        "textures/entity/wolf/",
+        "textures/entity/cat/",
+        "textures/entity/horse2/",
+        "textures/entity/axolotl/",
+        "textures/entity/bee/",
+        "textures/entity/blaze/",
+        "textures/entity/guardian/",
+        "textures/entity/phantom/",
+        "textures/entity/pillager/",
+        "textures/entity/ravager/",
+        "textures/entity/vex/",
+        "textures/entity/vindicator/",
+        "textures/entity/witch/",
+        "textures/entity/allay/",
+        "textures/entity/armadillo/",
+        "textures/entity/camel/",
+        "textures/entity/sniffer/",
+        "textures/entity/frog/",
+        "textures/entity/goat/",
+        "textures/entity/panda/",
+        "textures/entity/fox/",
+        "textures/entity/cow/",
+        "textures/entity/pig/",
+        "textures/entity/sheep/",
+        "textures/entity/chicken/",
+        "textures/entity/squid/",
+        "textures/entity/turtle/",
+        "textures/entity/dolphin/",
+        "textures/entity/fish/",
+        "textures/entity/strider/",
+        "textures/entity/zoglin/",
+        "textures/entity/chest/",
+        "textures/entity/banner/",
+        "textures/entity/bed/",
+        "textures/entity/boat/",
+        "textures/entity/minecart",
+        "textures/entity/arrow",
+        "textures/entity/trident",
+        "textures/entity/shield",
+        "textures/entity/elytra",
+        "textures/entity/armor_stand",
+        "textures/entity/breeze_wind",
+        "textures/entity/bat",
+        "textures/entity/silverfish",
+        "textures/entity/magma_cube",
+    ];
+    if PREFIXOS_ENTIDADE_VANILLA
+        .iter()
+        .any(|pref| p.starts_with(pref))
+    {
+        return true;
+    }
+
+    if let Some(nome) = p.strip_prefix("textures/blocks/")
+        && !nome.contains('/')
+    {
+        const BLOCOS_VANILLA: &[&str] = &[
+            "powder_snow",
+            "stone",
+            "dirt",
+            "grass_",
+            "planks_",
+            "log_",
+            "wool_",
+            "glass",
+            "sand",
+            "gravel",
+            "cobblestone",
+            "obsidian",
+            "bedrock",
+            "water_",
+            "lava_",
+            "fire_",
+            "ice",
+            "snow",
+            "deepslate",
+            "netherrack",
+            "soul_",
+            "basalt",
+            "blackstone",
+            "tuff",
+            "calcite",
+            "amethyst",
+            "copper",
+            "iron_",
+            "gold_",
+            "diamond_",
+            "emerald_",
+            "redstone_",
+            "lapis_",
+            "coal_",
+            "quartz_",
+        ];
+        if BLOCOS_VANILLA.iter().any(|pref| nome.starts_with(pref)) {
+            return true;
+        }
+    }
+
     false
 }

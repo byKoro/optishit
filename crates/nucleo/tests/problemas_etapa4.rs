@@ -272,11 +272,63 @@ fn analisar_desempenho_medido_e_renderizacao_etapa4() {
         aviso_obrigatorio: AVISO_OBRIGATORIO.to_string(),
     };
     let md = renderizar_markdown(&rel);
-    assert!(md.contains("Análise de Desempenho (Etapa 4)"));
+    assert!(md.contains("Análise de Desempenho"));
     assert!(md.contains("Dimension::getEntities"));
     assert!(md.contains("3.00"));
     assert!(md.contains(AVISO_OBRIGATORIO));
     let dc = renderizar_resumo_discord(&rel);
     assert!(dc.contains("Dimension::getEntities"));
     assert!(dc.contains(AVISO_OBRIGATORIO));
+}
+
+#[test]
+fn referencias_ignora_recursos_vanilla_e_mantem_custom_ausentes() {
+    let tmp = DirTemp::novo("vanilla_refs");
+    let rp = tmp.0.join("rp");
+    fs::create_dir_all(rp.join("textures")).unwrap();
+    fs::create_dir_all(rp.join("sounds")).unwrap();
+
+    fs::write(
+        rp.join("textures/terrain_texture.json"),
+        br#"{"texture_data":{"v1":{"textures":"textures/entity/creeper/creeper"},"v2":{"textures":"textures/entity/steve"},"v3":{"textures":"textures/blocks/powder_snow"},"bad":{"textures":"textures/custom/faltando"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        rp.join("sounds/sound_definitions.json"),
+        br#"{"sound_definitions":{"ok1":{"sounds":["sounds/note/bass","sounds/random/pop"]},"bad":{"sounds":["sounds/custom/sumiu"]}}}"#,
+    )
+    .unwrap();
+
+    let inv: Inventario = construir_inventario(&tmp.0).expect("inventario");
+    let manifestos = vec![ManifestoInfo {
+        caminho: "rp/manifest.json".to_string(),
+        nome: "RP".to_string(),
+        uuid: "11111111-1111-4111-8111-111111111111".to_string(),
+        versao: serde_json::json!([1, 0, 0]),
+        min_engine_version: None,
+        modulos: vec![ModuloManifesto {
+            tipo: "resources".to_string(),
+            uuid: "22222222-2222-4222-8222-222222222222".to_string(),
+            versao: serde_json::json!([1, 0, 0]),
+            entry: None,
+        }],
+        dependencias: Vec::new(),
+    }];
+
+    let probs = executar_regras_etapa4(&inv, &manifestos, &tmp.0, &Limites::default());
+    assert!(!probs.iter().any(|p| p.detalhe.contains("creeper")));
+    assert!(!probs.iter().any(|p| p.detalhe.contains("steve")));
+    assert!(!probs.iter().any(|p| p.detalhe.contains("powder_snow")));
+    assert!(!probs.iter().any(|p| p.detalhe.contains("note/bass")));
+    assert!(!probs.iter().any(|p| p.detalhe.contains("random/pop")));
+    assert!(
+        probs
+            .iter()
+            .any(|p| p.detalhe.contains("textures/custom/faltando"))
+    );
+    assert!(
+        probs
+            .iter()
+            .any(|p| p.detalhe.contains("sounds/custom/sumiu"))
+    );
 }

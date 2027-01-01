@@ -247,7 +247,7 @@ fn relatorio_etapa5_exibe_amostras_e_aviso_obrigatorio() {
         aviso_obrigatorio: AVISO_OBRIGATORIO.to_string(),
     };
     let md = renderizar_markdown(&rel);
-    assert!(md.contains("(Etapa 5)"));
+    assert!(md.contains("Amostras antes/depois"));
     assert!(md.contains("amostra_audio_antes.ogg"));
     assert!(md.contains(AVISO_OBRIGATORIO));
     let dc = renderizar_resumo_discord(&rel);

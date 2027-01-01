@@ -23,7 +23,9 @@ use crate::config::IaConfig;
 
 const MAX_RESPOSTA_IA_BYTES: usize = 64 * 1024;
 const MAX_RESUMO_IA_CHARS: usize = 2000;
-const PROMPT_SISTEMA: &str = "Você é um assistente técnico que resume resultados de otimização de addons Minecraft Bedrock em português claro e conciso (máximo 6 tópicos curtos). \
+const PROMPT_SISTEMA: &str = "Você é um assistente técnico direto e conciso que resume resultados de otimização de addons Minecraft Bedrock em português (4 a 5 tópicos curtos, sem enrolação). \
+Comece pelos maiores ganhos obtidos NESTE addon (economia real e consolidação de arquivos/.brarchive) e destaque os pontos críticos reais para o autor corrigir (usando categorias_problemas_criticos e desempenho). \
+Não repita metadados genéricos quando não houver nada crítico. \
 Use EXCLUSIVAMENTE os números e fatos fornecidos no JSON de entrada. \
 Nunca invente ganhos, nunca afirme lentidão sem medição, nunca contradiga o status de verificação/BDS, \
 e nunca diga que aparência, animações, sons, telas ou controles foram testados. \
@@ -85,12 +87,40 @@ pub fn montar_payload_resultados(rel: &Relatorio, incluir_nomes: bool) -> Value 
     let mut contagem_media = 0usize;
     let mut contagem_baixa = 0usize;
     let mut contagem_info = 0usize;
+    let mut categorias_criticas = std::collections::BTreeMap::<&'static str, usize>::new();
     for p in &rel.problemas {
         match p.gravidade {
             Gravidade::Alta => contagem_alta += 1,
             Gravidade::Media => contagem_media += 1,
             Gravidade::Baixa => contagem_baixa += 1,
             Gravidade::Info => contagem_info += 1,
+        }
+        let det = p.detalhe.to_ascii_lowercase();
+        let cat = if p.evidencia == nucleo::TipoEvidencia::Medida {
+            Some("desempenho_medido")
+        } else if det.contains("getblock(") {
+            Some("getBlock_em_loop")
+        } else if det.contains("getentities(") {
+            Some("getEntities_em_loop")
+        } else if det.contains("runinterval(..., 1)") {
+            Some("runInterval_1_tick")
+        } else if det.contains("runcommand") {
+            Some("runCommand_em_loop")
+        } else if det.contains(".dimension") {
+            Some("leitura_dimension_em_loop")
+        } else if det.contains("try/catch") {
+            Some("sem_try_catch")
+        } else if det.contains("inexistente") {
+            Some("referencias_ausentes")
+        } else if det.contains("ogg vorbis") {
+            Some("audio_estereo")
+        } else if det.contains("duplicada") {
+            Some("arquivos_duplicados")
+        } else {
+            None
+        };
+        if let Some(c) = cat {
+            *categorias_criticas.entry(c).or_insert(0) += 1;
         }
     }
 
@@ -205,7 +235,8 @@ pub fn montar_payload_resultados(rel: &Relatorio, incluir_nomes: bool) -> Value 
             "media": contagem_media,
             "baixa": contagem_baixa,
             "info": contagem_info,
-        }
+        },
+        "categorias_problemas_criticos": categorias_criticas,
     });
 
     if incluir_nomes && let Some(m) = payload.as_object_mut() {

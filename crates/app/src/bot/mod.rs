@@ -23,13 +23,13 @@ use twilight_model::application::command::{
 };
 use twilight_model::application::interaction::application_command::CommandOptionValue;
 use twilight_model::application::interaction::{Interaction, InteractionData};
-use twilight_model::channel::message::AllowedMentions;
+use twilight_model::channel::message::{AllowedMentions, MessageFlags};
 use twilight_model::http::attachment::Attachment;
 use twilight_model::http::interaction::{
     InteractionResponse, InteractionResponseData, InteractionResponseType,
 };
 use twilight_model::id::Id;
-use twilight_model::id::marker::{ApplicationMarker, ChannelMarker, GuildMarker};
+use twilight_model::id::marker::{ApplicationMarker, ChannelMarker, GuildMarker, UserMarker};
 
 use crate::config::Config;
 use crate::executor::{TrabalhoTemp, executar_isolado, varrer_temporarios_orfaos};
@@ -50,6 +50,7 @@ struct TrabalhoFila {
     recebido_em: Instant,
     interaction_token: String,
     application_id: Id<ApplicationMarker>,
+    user_id: Option<Id<UserMarker>>,
     channel_id: Option<Id<ChannelMarker>>,
     attachment_size_limit: u64,
 }
@@ -429,13 +430,13 @@ async fn tratar_interacao(
         return;
     }
 
-    let user_id = interaction
+    let usuario_opt = interaction
         .member
         .as_ref()
         .and_then(|m| m.user.as_ref())
         .or(interaction.user.as_ref())
-        .map(|u| u.id.get())
-        .unwrap_or(0);
+        .map(|u| u.id);
+    let user_id = usuario_opt.map(|id| id.get()).unwrap_or(0);
     let guild_id = interaction.guild_id.map(|g| g.get());
 
     let erro_limite = limitador.lock().ok().and_then(|mut lim| {
@@ -453,15 +454,15 @@ async fn tratar_interacao(
     };
 
     let nome_seguro = escapar_discord(&anexo.filename);
-    // Resposta imediata (meta < 3 s)
+    // Resposta imediata efemera (meta < 3 s) para nao expor o addon em chat publico
     responder_texto_imediato(
         &http,
         &interaction,
         format!(
-            "Recebido `{nome_seguro}` ({}). Posição na fila: **#{posicao}**.\nO bot processa um addon por vez e apaga tudo ao terminar.",
+            "Recebido `{nome_seguro}` ({}). Posição na fila: **#{posicao}**.\nVou enviar o addon otimizado, o relatório e eventuais amostras no seu **privado (DM)** assim que terminar.",
             formatar_bytes(anexo.size)
         ),
-        false,
+        true,
     )
     .await;
 
@@ -504,6 +505,7 @@ async fn tratar_interacao(
         recebido_em,
         interaction_token: interaction.token,
         application_id: interaction.application_id,
+        user_id: usuario_opt,
         channel_id: interaction.channel.as_ref().map(|c| c.id),
         attachment_size_limit: interaction.attachment_size_limit,
     };
@@ -558,6 +560,12 @@ async fn processar_trabalho_fila(
             let nome_base = sanitizar_nome_saida(&job.nome_entrada, ext);
             let nome_md = format!("{nome_base}.relatorio.md");
             let nome_addon = format!("{nome_base}.otimizado.{ext}");
+            let nome_seguro = escapar_discord(&job.nome_entrada);
+
+            // Abre DM do usuario uma unica vez para envio privado (addon nunca vai para chat publico)
+            let dm_channel_id = abrir_canal_dm(http, job.user_id).await;
+            let mut enviou_por_dm = false;
+            let mut falhou_tudo = false;
 
             let addon_bytes_opt = match tokio::fs::read(&arquivo_saida).await {
                 Ok(b) if (b.len() as u64) <= job.attachment_size_limit => Some(b),
@@ -585,79 +593,98 @@ async fn processar_trabalho_fila(
                         formatar_bytes(b.len() as u64),
                         formatar_bytes(job.attachment_size_limit)
                     );
-                    enviar_mensagem_ou_followup(
+                    match enviar_privado(
                         http,
-                        job.application_id,
-                        &job.interaction_token,
-                        job.channel_id,
-                        job.recebido_em,
+                        &job,
+                        dm_channel_id,
                         &truncar_texto(&aviso, MAX_CONTEUDO_DISCORD),
                         vec![Attachment::from_bytes(nome_md, md, 1)],
                     )
-                    .await;
-                    if let Some(am_dir) = &amostras_dir {
-                        enviar_amostras_perda(http, &job, config, am_dir, &rel).await;
+                    .await
+                    {
+                        ResultadoEnvioPrivado::Dm => enviou_por_dm = true,
+                        ResultadoEnvioPrivado::Efemero => {}
+                        ResultadoEnvioPrivado::Falhou => falhou_tudo = true,
                     }
+                    if let Some(am_dir) = &amostras_dir {
+                        enviar_amostras_perda(http, &job, dm_channel_id, config, am_dir, &rel)
+                            .await;
+                    }
+                    notificar_pos_envio(http, &job, &nome_seguro, enviou_por_dm, falhou_tudo).await;
                     return;
                 }
                 Err(_) => None,
             };
 
             let Some(addon_bytes) = addon_bytes_opt else {
-                enviar_mensagem_ou_followup(
+                match enviar_privado(
                     http,
-                    job.application_id,
-                    &job.interaction_token,
-                    job.channel_id,
-                    job.recebido_em,
+                    &job,
+                    dm_channel_id,
                     &resumo,
                     vec![Attachment::from_bytes(nome_md, md, 1)],
                 )
-                .await;
+                .await
+                {
+                    ResultadoEnvioPrivado::Dm => enviou_por_dm = true,
+                    ResultadoEnvioPrivado::Efemero => {}
+                    ResultadoEnvioPrivado::Falhou => falhou_tudo = true,
+                }
+                notificar_pos_envio(http, &job, &nome_seguro, enviou_por_dm, falhou_tudo).await;
                 return;
             };
 
             let soma_anexos = addon_bytes.len() as u64 + md.len() as u64;
             if soma_anexos + 16_384 <= config.bot.limite_requisicao_discord_bytes {
-                enviar_mensagem_ou_followup(
+                match enviar_privado(
                     http,
-                    job.application_id,
-                    &job.interaction_token,
-                    job.channel_id,
-                    job.recebido_em,
+                    &job,
+                    dm_channel_id,
                     &resumo,
                     vec![
                         Attachment::from_bytes(nome_addon, addon_bytes, 1),
                         Attachment::from_bytes(nome_md, md, 2),
                     ],
                 )
-                .await;
+                .await
+                {
+                    ResultadoEnvioPrivado::Dm => enviou_por_dm = true,
+                    ResultadoEnvioPrivado::Efemero => {}
+                    ResultadoEnvioPrivado::Falhou => falhou_tudo = true,
+                }
             } else {
                 // Respeita limite de 25 MiB por requisicao enviando separado
-                enviar_mensagem_ou_followup(
+                match enviar_privado(
                     http,
-                    job.application_id,
-                    &job.interaction_token,
-                    job.channel_id,
-                    job.recebido_em,
+                    &job,
+                    dm_channel_id,
                     &resumo,
                     vec![Attachment::from_bytes(nome_md, md, 1)],
                 )
-                .await;
-                enviar_mensagem_ou_followup(
+                .await
+                {
+                    ResultadoEnvioPrivado::Dm => enviou_por_dm = true,
+                    ResultadoEnvioPrivado::Efemero => {}
+                    ResultadoEnvioPrivado::Falhou => falhou_tudo = true,
+                }
+                match enviar_privado(
                     http,
-                    job.application_id,
-                    &job.interaction_token,
-                    job.channel_id,
-                    job.recebido_em,
+                    &job,
+                    dm_channel_id,
                     "Arquivo otimizado enviado em mensagem separada para respeitar o limite de 25 MiB do Discord.",
                     vec![Attachment::from_bytes(nome_addon, addon_bytes, 1)],
                 )
-                .await;
+                .await
+                {
+                    ResultadoEnvioPrivado::Dm => enviou_por_dm = true,
+                    ResultadoEnvioPrivado::Efemero => {}
+                    ResultadoEnvioPrivado::Falhou => falhou_tudo = true,
+                }
             }
             if let Some(am_dir) = &amostras_dir {
-                enviar_amostras_perda(http, &job, config, am_dir, &rel).await;
+                enviar_amostras_perda(http, &job, dm_channel_id, config, am_dir, &rel).await;
             }
+            notificar_pos_envio(http, &job, &nome_seguro, enviou_por_dm, falhou_tudo).await;
         }
         Err(msg) => {
             let texto = format!(
@@ -665,14 +692,12 @@ async fn processar_trabalho_fila(
                 escapar_discord(&job.nome_entrada),
                 escapar_discord(&msg)
             );
-            enviar_mensagem_ou_followup(
+            let dm_channel_id = abrir_canal_dm(http, job.user_id).await;
+            let _ = enviar_efemero_ou_dm(
                 http,
-                job.application_id,
-                &job.interaction_token,
-                job.channel_id,
-                job.recebido_em,
+                &job,
+                dm_channel_id,
                 &truncar_texto(&texto, MAX_CONTEUDO_DISCORD),
-                Vec::new(),
             )
             .await;
         }
@@ -687,48 +712,139 @@ async fn enviar_erro_final(
     erro: &str,
 ) {
     let texto = format!("Falha ao processar pedido: {}", escapar_discord(erro));
-    enviar_mensagem_ou_followup(
-        http,
-        interaction.application_id,
-        &interaction.token,
-        interaction.channel.as_ref().map(|c| c.id),
-        recebido_em,
-        &truncar_texto(&texto, MAX_CONTEUDO_DISCORD),
-        Vec::new(),
-    )
-    .await;
+    let sem_mencoes = AllowedMentions::default();
+    if recebido_em.elapsed() < LIMITE_TOKEN_INTERACAO {
+        let client = http.interaction(interaction.application_id);
+        let _ = client
+            .create_followup(&interaction.token)
+            .flags(MessageFlags::EPHEMERAL)
+            .content(&truncar_texto(&texto, MAX_CONTEUDO_DISCORD))
+            .allowed_mentions(Some(&sem_mencoes))
+            .await;
+    }
 }
 
-async fn enviar_mensagem_ou_followup(
+enum ResultadoEnvioPrivado {
+    Dm,
+    Efemero,
+    Falhou,
+}
+
+async fn abrir_canal_dm(
     http: &HttpClient,
-    app_id: Id<ApplicationMarker>,
-    token: &str,
-    channel_id: Option<Id<ChannelMarker>>,
-    recebido_em: Instant,
+    user_id: Option<Id<UserMarker>>,
+) -> Option<Id<ChannelMarker>> {
+    let uid = user_id?;
+    let resp = http.create_private_channel(uid).await.ok()?;
+    let canal = resp.model().await.ok()?;
+    Some(canal.id)
+}
+
+/// Tenta enviar primeiro no privado (DM); se falhar (ex.: DMs fechadas), usa followup efemero.
+/// Nunca publica o addon, relatorio ou previews em canal publico.
+async fn enviar_privado(
+    http: &HttpClient,
+    job: &TrabalhoFila,
+    dm_channel_id: Option<Id<ChannelMarker>>,
     conteudo: &str,
     anexos: Vec<Attachment>,
-) {
+) -> ResultadoEnvioPrivado {
     let sem_mencoes = AllowedMentions::default();
 
-    // Token da interacao expira em 15 min: usa fallback por canal apos 14 min
-    if recebido_em.elapsed() < LIMITE_TOKEN_INTERACAO {
-        let client = http.interaction(app_id);
-        let req = client
-            .create_followup(token)
-            .content(conteudo)
-            .allowed_mentions(Some(&sem_mencoes))
-            .attachments(&anexos);
-        if req.await.is_ok() {
-            return;
-        }
-    }
-
-    if let Some(cid) = channel_id {
-        let _ = http
-            .create_message(cid)
+    if let Some(dm_cid) = dm_channel_id
+        && http
+            .create_message(dm_cid)
             .content(conteudo)
             .allowed_mentions(Some(&sem_mencoes))
             .attachments(&anexos)
+            .await
+            .is_ok()
+    {
+        return ResultadoEnvioPrivado::Dm;
+    }
+
+    if job.recebido_em.elapsed() < LIMITE_TOKEN_INTERACAO {
+        let fallback_txt = format!(
+            "> Não foi possível enviar no seu privado (DM fechada ou limite atingido). Resposta visível só para você:\n\n{conteudo}"
+        );
+        let client = http.interaction(job.application_id);
+        if client
+            .create_followup(&job.interaction_token)
+            .flags(MessageFlags::EPHEMERAL)
+            .content(&truncar_texto(&fallback_txt, MAX_CONTEUDO_DISCORD))
+            .allowed_mentions(Some(&sem_mencoes))
+            .attachments(&anexos)
+            .await
+            .is_ok()
+        {
+            return ResultadoEnvioPrivado::Efemero;
+        }
+    }
+
+    ResultadoEnvioPrivado::Falhou
+}
+
+async fn enviar_efemero_ou_dm(
+    http: &HttpClient,
+    job: &TrabalhoFila,
+    dm_channel_id: Option<Id<ChannelMarker>>,
+    conteudo: &str,
+) -> bool {
+    let sem_mencoes = AllowedMentions::default();
+    if job.recebido_em.elapsed() < LIMITE_TOKEN_INTERACAO {
+        let client = http.interaction(job.application_id);
+        if client
+            .create_followup(&job.interaction_token)
+            .flags(MessageFlags::EPHEMERAL)
+            .content(conteudo)
+            .allowed_mentions(Some(&sem_mencoes))
+            .await
+            .is_ok()
+        {
+            return true;
+        }
+    }
+    if let Some(dm_cid) = dm_channel_id
+        && http
+            .create_message(dm_cid)
+            .content(conteudo)
+            .allowed_mentions(Some(&sem_mencoes))
+            .await
+            .is_ok()
+    {
+        return true;
+    }
+    false
+}
+
+async fn notificar_pos_envio(
+    http: &HttpClient,
+    job: &TrabalhoFila,
+    nome_seguro: &str,
+    enviou_por_dm: bool,
+    falhou_tudo: bool,
+) {
+    let sem_mencoes = AllowedMentions::default();
+    if enviou_por_dm && job.recebido_em.elapsed() < LIMITE_TOKEN_INTERACAO {
+        let client = http.interaction(job.application_id);
+        let msg = format!(
+            "✅ Pronto! Enviei o addon otimizado e o relatório de `{nome_seguro}` no seu **privado (DM)**."
+        );
+        let _ = client
+            .create_followup(&job.interaction_token)
+            .flags(MessageFlags::EPHEMERAL)
+            .content(&truncar_texto(&msg, MAX_CONTEUDO_DISCORD))
+            .allowed_mentions(Some(&sem_mencoes))
+            .await;
+    } else if falhou_tudo && let Some(cid) = job.channel_id {
+        // Sem anexo nenhum: apenas avisa para habilitar DMs e tentar novamente
+        let aviso = format!(
+            "Não consegui enviar o resultado de `{nome_seguro}` no privado (verifique se suas DMs de membros do servidor estão abertas) e o tempo da interação expirou. Tente novamente."
+        );
+        let _ = http
+            .create_message(cid)
+            .content(&truncar_texto(&aviso, MAX_CONTEUDO_DISCORD))
+            .allowed_mentions(Some(&sem_mencoes))
             .await;
     }
 }
@@ -772,6 +888,7 @@ fn opcao_bool_opcional(nome: &str, descricao: &str) -> CommandOption {
 async fn enviar_amostras_perda(
     http: &HttpClient,
     job: &TrabalhoFila,
+    dm_channel_id: Option<Id<ChannelMarker>>,
     config: &Config,
     am_dir: &std::path::Path,
     rel: &nucleo::relatorio::Relatorio,
@@ -799,12 +916,10 @@ async fn enviar_amostras_perda(
         }
     }
     if !anexos.is_empty() {
-        enviar_mensagem_ou_followup(
+        let _ = enviar_privado(
             http,
-            job.application_id,
-            &job.interaction_token,
-            job.channel_id,
-            job.recebido_em,
+            job,
+            dm_channel_id,
             "**Amostras antes/depois (opções com perda):** inspecione as imagens e ouça os áudios antes de publicar.",
             anexos,
         )

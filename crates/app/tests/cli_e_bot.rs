@@ -334,7 +334,7 @@ fn ia_config_payload_privado_url_e_escape() {
 
     rel.resumo_ia = Some("Resumo seguro.".to_string());
     let md = renderizar_markdown(&rel);
-    assert!(md.contains("Resumo e próximos passos (gerado por IA)"));
+    assert!(md.contains("Resumo executivo (IA)"));
     assert!(md.contains("Resumo seguro."));
     assert!(md.contains(AVISO_OBRIGATORIO));
 }

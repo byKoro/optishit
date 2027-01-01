@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::pacote::EstruturaPacote;
 use crate::{
-    AVISO_OBRIGATORIO, Compatibilidade, OpcoesPerda, Problema, ResultadoEtapa, StatusEtapa,
+    AVISO_OBRIGATORIO, Compatibilidade, Gravidade, OpcoesPerda, Problema, ResultadoEtapa,
+    StatusEtapa,
 };
 
 /// Resultado da comparacao antes/depois no Bedrock Dedicated Server isolado (Etapa 2).
@@ -191,7 +192,7 @@ pub fn formatar_bytes(bytes: u64) -> String {
 pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
     let mut linhas = Vec::new();
     let nome = escapar_discord(&rel.nome_entrada);
-    linhas.push(format!("**Resultado da otimização:** {nome}"));
+    linhas.push(format!("**{nome}**"));
 
     if rel.devolveu_original {
         let motivo = rel
@@ -201,28 +202,62 @@ pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
         linhas.push(format!("Original devolvido: {}", escapar_discord(motivo)));
     }
 
-    let dif = rel.ganho_bytes();
+    let ganho = rel.ganho_bytes();
     let pct = rel.ganho_percentual();
+    let economia_txt = if ganho > 0 {
+        format!(", economia de {}", formatar_bytes(ganho as u64))
+    } else {
+        String::new()
+    };
     linhas.push(format!(
-        "Tamanho: {} → {} ({:+.1}%)",
+        "Tamanho: {} → {} ({:+.1}%{economia_txt})",
         formatar_bytes(rel.tamanho_entrada_bytes),
         formatar_bytes(rel.tamanho_saida_bytes),
         -pct
     ));
-    let _ = dif;
     linhas.push(format!(
-        "Arquivos: {} → {}",
-        rel.arquivos_antes, rel.arquivos_depois
-    ));
-    linhas.push(format!(
-        "Verificações aprovadas: {}",
+        "Arquivos: {} → {} | Verificações ok: {}",
+        rel.arquivos_antes,
+        rel.arquivos_depois,
         rel.verificacoes_ok.len()
     ));
+
+    // Maiores ganhos por etapa em 1 linha
+    let mut ganhos_etapas: Vec<(&str, i64)> = rel
+        .etapas
+        .iter()
+        .filter(|e| e.status == StatusEtapa::Aplicada && e.ganho_bytes() > 0)
+        .map(|e| (e.nome.as_str(), e.ganho_bytes()))
+        .collect();
+    ganhos_etapas.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let mut partes_ganhos: Vec<String> = ganhos_etapas
+        .iter()
+        .take(3)
+        .map(|(n, b)| format!("`{n}` (−{})", formatar_bytes(*b as u64)))
+        .collect();
+    if rel
+        .etapas
+        .iter()
+        .any(|e| e.nome == "achatar_pastas" && e.status == StatusEtapa::Aplicada)
+    {
+        partes_ganhos.push("`achatar_pastas`".to_string());
+    }
+    if rel
+        .etapas
+        .iter()
+        .any(|e| e.nome == "brarchive" && e.status == StatusEtapa::Aplicada)
+    {
+        partes_ganhos.push("`brarchive` (ganho no zip)".to_string());
+    }
+    if !partes_ganhos.is_empty() {
+        linhas.push(format!("Maiores ganhos: {}", partes_ganhos.join(", ")));
+    }
+
     if let Some(ts) = &rel.teste_servidor {
         if ts.executado {
             let status_bds = if ts.aprovado { "aprovado" } else { "reprovado" };
             linhas.push(format!(
-                "Teste no servidor Bedrock: {status_bds} (entidades {}→{}, blocos {}→{}, itens {}→{})",
+                "BDS: {status_bds} (E:{}→{}, B:{}→{}, I:{}→{})",
                 ts.entidades_antes,
                 ts.entidades_depois,
                 ts.blocos_antes,
@@ -231,10 +266,7 @@ pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
                 ts.itens_depois
             ));
         } else if let Some(motivo) = &ts.motivo_nao_testado {
-            linhas.push(format!(
-                "Teste no servidor Bedrock: não executado ({})",
-                escapar_discord(motivo)
-            ));
+            linhas.push(format!("BDS: não executado ({})", escapar_discord(motivo)));
         }
     }
     if let Some(d) = &rel.desempenho {
@@ -257,17 +289,22 @@ pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
     }
     if rel.opcoes_perda.tem_alguma_perda() {
         linhas.push(
-            "**Atenção:** opções **com perda** foram aplicadas a seu pedido; confira as amostras antes/depois antes de publicar."
+            "**Atenção:** opções **com perda** aplicadas a seu pedido; confira as amostras antes de publicar."
                 .to_string(),
         );
     } else if rel.opcoes_perda.modo_maximo {
         linhas.push("Modo de compressão: `maximo` (sem perda).".to_string());
     }
-    linhas.push("Nota: UUIDs e versões foram mantidos. Talvez seja necessário remover a versão antiga antes de importar.".to_string());
 
-    if !rel.problemas.is_empty() {
-        linhas.push("**Principais problemas encontrados:**".to_string());
-        for p in rel.problemas.iter().take(5) {
+    // Prioriza pontos criticos (Alta/Media) no resumo do Discord
+    let criticos: Vec<&Problema> = rel
+        .problemas
+        .iter()
+        .filter(|p| matches!(p.gravidade, Gravidade::Alta | Gravidade::Media))
+        .collect();
+    if !criticos.is_empty() {
+        linhas.push("**Pontos críticos:**".to_string());
+        for p in criticos.iter().take(4) {
             linhas.push(format!(
                 "- [{}] {}: {}",
                 p.gravidade.rotulo(),
@@ -275,13 +312,36 @@ pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
                 escapar_discord(&p.detalhe)
             ));
         }
-        if rel.problemas.len() > 5 {
+        let restantes = rel.problemas.len().saturating_sub(4.min(criticos.len()));
+        if restantes > 0 {
             linhas.push(format!(
-                "… e mais {} no relatório `.md` anexo.",
-                rel.problemas.len() - 5
+                "… e mais {restantes} item(ns) no relatório `.md` anexo."
             ));
         }
+    } else if !rel.problemas.is_empty() {
+        linhas.push("**Pontos críticos:** nenhum (Alta/Média).".to_string());
+        for p in rel.problemas.iter().take(3) {
+            linhas.push(format!(
+                "- [{}] {}: {}",
+                p.gravidade.rotulo(),
+                escapar_discord(&p.arquivo),
+                escapar_discord(&p.detalhe)
+            ));
+        }
+        if rel.problemas.len() > 3 {
+            linhas.push(format!(
+                "… e mais {} no relatório `.md` anexo.",
+                rel.problemas.len() - 3
+            ));
+        }
+    } else {
+        linhas.push("**Pontos críticos:** nenhum encontrado.".to_string());
     }
+
+    linhas.push(
+        "Nota: UUIDs e versões foram mantidos; remova a versão antiga antes de importar."
+            .to_string(),
+    );
 
     let aviso = format!("\n\n> {AVISO_OBRIGATORIO}");
     let mut corpo = linhas.join("\n");
@@ -310,115 +370,65 @@ pub fn renderizar_resumo_discord(rel: &Relatorio) -> String {
 /// Gera o relatorio completo em Markdown para envio como anexo `.md`.
 pub fn renderizar_markdown(rel: &Relatorio) -> String {
     let mut md = String::new();
-    let titulo = if rel.opcoes_perda.tem_alguma_perda() || rel.opcoes_perda.modo_maximo {
-        "# Relatório de Otimização (Etapa 5)\n\n"
-    } else if let Some(d) = &rel.desempenho {
-        if d.modo == ModoExecucao::Analisar {
-            "# Relatório de Análise de Desempenho (Etapa 4)\n\n"
-        } else {
-            "# Relatório de Otimização (Etapa 4)\n\n"
-        }
-    } else if rel.etapas.iter().any(|e| e.nome == "scripts_bundle") {
-        "# Relatório de Otimização (Etapa 3)\n\n"
-    } else if rel.teste_servidor.is_some() || rel.etapas.iter().any(|e| e.nome == "brarchive") {
-        "# Relatório de Otimização (Etapa 2)\n\n"
+    let titulo = if rel
+        .desempenho
+        .as_ref()
+        .is_some_and(|d| d.modo == ModoExecucao::Analisar)
+    {
+        "# Relatório de Análise de Desempenho\n\n"
     } else {
-        "# Relatório de Otimização (Etapa 1)\n\n"
+        "# Relatório de Otimização\n\n"
     };
     md.push_str(titulo);
+
+    let ganho = rel.ganho_bytes();
+    let pct = rel.ganho_percentual();
+    let resumo_ganho = if ganho > 0 {
+        format!(
+            "{} → {} (**−{} / −{:.2}%**)",
+            formatar_bytes(rel.tamanho_entrada_bytes),
+            formatar_bytes(rel.tamanho_saida_bytes),
+            formatar_bytes(ganho as u64),
+            pct
+        )
+    } else {
+        format!(
+            "{} → {} ({:+.2}%)",
+            formatar_bytes(rel.tamanho_entrada_bytes),
+            formatar_bytes(rel.tamanho_saida_bytes),
+            -pct
+        )
+    };
     md.push_str(&format!(
         "- **Arquivo:** `{}`\n",
         sanitizar_codigo_md(&rel.nome_entrada)
     ));
-    md.push_str(&format!(
-        "- **Compatibilidade escolhida:** {}\n",
-        rel.compatibilidade.como_texto()
-    ));
-    md.push_str(&format!(
-        "- **Tamanho antes:** {}\n",
-        formatar_bytes(rel.tamanho_entrada_bytes)
-    ));
-    md.push_str(&format!(
-        "- **Tamanho depois:** {}\n",
-        formatar_bytes(rel.tamanho_saida_bytes)
-    ));
-    md.push_str(&format!(
-        "- **Diferença:** {} B ({:+.2}%)\n",
-        -rel.ganho_bytes(),
-        -rel.ganho_percentual()
-    ));
+    md.push_str(&format!("- **Ganho total:** {resumo_ganho}\n"));
     md.push_str(&format!(
         "- **Arquivos:** {} → {}\n",
         rel.arquivos_antes, rel.arquivos_depois
     ));
-
-    if rel.devolveu_original {
-        md.push_str(&format!(
-            "- **Status:** Original devolvido ({})\n",
-            rel.motivo_original.as_deref().unwrap_or("sem ganho seguro")
-        ));
-    }
-    md.push_str("\n> **Nota:** UUIDs, versões e dependências não foram alterados. Pode ser preciso remover a versão antiga do jogo antes de importar.\n\n");
-
-    md.push_str("## Etapas executadas\n\n");
-    md.push_str("| Etapa | Status | Antes | Depois | Ganho | Alterados | Pulados |\n");
-    md.push_str("|---|---|---:|---:|---:|---:|---:|\n");
-    for e in &rel.etapas {
-        let status = match e.status {
-            StatusEtapa::Aplicada => "aplicada",
-            StatusEtapa::Revertida => "revertida",
-            StatusEtapa::Pulada => "pulada",
-        };
-        md.push_str(&format!(
-            "| `{}` | {} | {} | {} | {} B | {} | {} |\n",
-            e.nome,
-            status,
-            formatar_bytes(e.bytes_antes),
-            formatar_bytes(e.bytes_depois),
-            e.ganho_bytes(),
-            e.arquivos_alterados,
-            e.arquivos_pulados
-        ));
-    }
-
-    let obs: Vec<(&str, &String)> = rel
-        .etapas
-        .iter()
-        .flat_map(|e| e.observacoes.iter().map(move |o| (e.nome.as_str(), o)))
-        .collect();
-    if !obs.is_empty() {
-        md.push_str("\n### Observações das etapas\n\n");
-        for (etapa, texto) in obs {
-            md.push_str(&format!("- `{etapa}`: {}\n", sanitizar_texto_md(texto)));
-        }
-    }
-
-    md.push_str("\n## Verificações de integridade\n\n");
-    for v in &rel.verificacoes_ok {
-        md.push_str(&format!("- ✅ {v}\n"));
-    }
+    md.push_str(&format!(
+        "- **Compatibilidade:** {}\n",
+        rel.compatibilidade.como_texto()
+    ));
 
     if let Some(ts) = &rel.teste_servidor {
-        md.push_str("\n## Teste no servidor Bedrock isolado\n\n");
         if ts.executado {
+            let status = if ts.aprovado { "Aprovado" } else { "Reprovado" };
+            let ver = ts
+                .versao_servidor
+                .as_deref()
+                .map(|v| format!(" `{}`", sanitizar_codigo_md(v)))
+                .unwrap_or_default();
+            let extra_boot = match (ts.tempo_inicializacao_ms, ts.pico_memoria_bds_mb) {
+                (Some(ms), Some(mb)) => format!(" · boot {ms} ms · pico {mb:.1} MB"),
+                (Some(ms), None) => format!(" · boot {ms} ms"),
+                (None, Some(mb)) => format!(" · pico {mb:.1} MB"),
+                (None, None) => String::new(),
+            };
             md.push_str(&format!(
-                "- **Status:** {}\n",
-                if ts.aprovado { "Aprovado" } else { "Reprovado" }
-            ));
-            if let Some(v) = &ts.versao_servidor {
-                md.push_str(&format!(
-                    "- **Versão do servidor:** `{}`\n",
-                    sanitizar_codigo_md(v)
-                ));
-            }
-            if let Some(ms) = ts.tempo_inicializacao_ms {
-                md.push_str(&format!("- **Tempo de inicialização:** {ms} ms\n"));
-            }
-            if let Some(mb) = ts.pico_memoria_bds_mb {
-                md.push_str(&format!("- **Pico de memória do BDS:** {mb:.1} MB\n"));
-            }
-            md.push_str(&format!(
-                "- **Registro:** entidades {} → {}, blocos {} → {}, itens {} → {}\n",
+                "- **Teste BDS{ver}:** {status} (entidades {}→{}, blocos {}→{}, itens {}→{}){extra_boot}\n",
                 ts.entidades_antes,
                 ts.entidades_depois,
                 ts.blocos_antes,
@@ -426,33 +436,9 @@ pub fn renderizar_markdown(rel: &Relatorio) -> String {
                 ts.itens_antes,
                 ts.itens_depois
             ));
-            if !ts.diferencas_registro.is_empty() {
-                md.push_str("\n### Diferenças no registro\n\n");
-                for d in &ts.diferencas_registro {
-                    md.push_str(&format!("- `{}`\n", sanitizar_codigo_md(d)));
-                }
-            }
-            if !ts.erros_novos.is_empty() {
-                md.push_str("\n### Erros novos detectados no otimizado\n\n");
-                for e in &ts.erros_novos {
-                    md.push_str(&format!("- {}\n", sanitizar_texto_md(e)));
-                }
-            }
-            if !ts.avisos_novos.is_empty() {
-                md.push_str("\n### Avisos novos detectados no otimizado\n\n");
-                for a in &ts.avisos_novos {
-                    md.push_str(&format!("- {}\n", sanitizar_texto_md(a)));
-                }
-            }
-            if !ts.erros_preexistentes.is_empty() {
-                md.push_str("\n### Erros pré-existentes no original (não reprovaram)\n\n");
-                for e in &ts.erros_preexistentes {
-                    md.push_str(&format!("- {}\n", sanitizar_texto_md(e)));
-                }
-            }
         } else {
             md.push_str(&format!(
-                "- **Status:** Não executado ({})\n",
+                "- **Teste BDS:** Não executado ({})\n",
                 sanitizar_texto_md(
                     ts.motivo_nao_testado
                         .as_deref()
@@ -462,12 +448,167 @@ pub fn renderizar_markdown(rel: &Relatorio) -> String {
         }
     }
 
-    if let Some(d) = &rel.desempenho {
-        md.push_str("\n## Desempenho medido no servidor Bedrock\n\n");
-        md.push_str(&format!("- **Modo:** `{}`\n", d.modo.como_texto()));
-        md.push_str(&format!("- **Ticks medidos:** {}\n", d.ticks_medidos));
+    if rel.devolveu_original {
         md.push_str(&format!(
-            "- **Veredito de tempo:** {}\n",
+            "- **Status:** Original devolvido ({})\n",
+            rel.motivo_original.as_deref().unwrap_or("sem ganho seguro")
+        ));
+    }
+    md.push_str("\n> **Nota:** UUIDs, versões e dependências foram mantidos. Talvez seja preciso remover a versão antiga antes de importar.\n");
+
+    if let Some(ia) = &rel.resumo_ia {
+        let limpo: String = ia
+            .chars()
+            .filter(|c| !c.is_control() || *c == '\n')
+            .collect();
+        let limpo = limpo.trim();
+        if !limpo.is_empty() {
+            md.push_str("\n## Resumo executivo (IA)\n\n");
+            md.push_str("_Gerado apenas a partir das métricas/resultados (nenhum arquivo do addon foi enviado)._\n\n");
+            md.push_str(limpo);
+            md.push('\n');
+        }
+    }
+
+    if let Some(ts) = &rel.teste_servidor
+        && ts.executado
+    {
+        if !ts.diferencas_registro.is_empty() {
+            md.push_str("\n### Diferenças no registro (BDS)\n\n");
+            for d in &ts.diferencas_registro {
+                md.push_str(&format!("- `{}`\n", sanitizar_codigo_md(d)));
+            }
+        }
+        if !ts.erros_novos.is_empty() {
+            md.push_str("\n### Erros novos detectados no otimizado (BDS)\n\n");
+            for e in &ts.erros_novos {
+                md.push_str(&format!("- {}\n", sanitizar_texto_md(e)));
+            }
+        }
+        if !ts.avisos_novos.is_empty() {
+            md.push_str("\n### Avisos novos detectados no otimizado (BDS)\n\n");
+            for a in &ts.avisos_novos {
+                md.push_str(&format!("- {}\n", sanitizar_texto_md(a)));
+            }
+        }
+        if !ts.erros_preexistentes.is_empty() {
+            md.push_str("\n### Erros pré-existentes no original (não reprovaram)\n\n");
+            for e in &ts.erros_preexistentes {
+                md.push_str(&format!("- {}\n", sanitizar_texto_md(e)));
+            }
+        }
+    }
+
+    md.push_str("\n## Ganhos por etapa\n\n");
+    md.push_str("| Etapa | Status | Antes | Depois | Ganho | Alterados |\n");
+    md.push_str("|---|---|---:|---:|---:|---:|\n");
+    for e in &rel.etapas {
+        let status = match e.status {
+            StatusEtapa::Aplicada => "aplicada",
+            StatusEtapa::Revertida => "revertida",
+            StatusEtapa::Pulada => "pulada",
+        };
+        let ganho_celula = if e.nome == "brarchive" {
+            let dif = e.bytes_depois as i64 - e.bytes_antes as i64;
+            if dif >= 0 {
+                format!(
+                    "+{} em disco *(ganho no zip final)*",
+                    formatar_bytes(dif as u64)
+                )
+            } else {
+                format!("−{}", formatar_bytes((-dif) as u64))
+            }
+        } else if e.nome == "achatar_pastas" {
+            "subpastas → raiz *(ganho no .brarchive/zip)*".to_string()
+        } else {
+            let g = e.ganho_bytes();
+            if g > 0 {
+                format!("−{}", formatar_bytes(g as u64))
+            } else if g < 0 {
+                format!("+{}", formatar_bytes((-g) as u64))
+            } else {
+                "0 B".to_string()
+            }
+        };
+        md.push_str(&format!(
+            "| `{}` | {} | {} | {} | {} | {} |\n",
+            e.nome,
+            status,
+            formatar_bytes(e.bytes_antes),
+            formatar_bytes(e.bytes_depois),
+            ganho_celula,
+            e.arquivos_alterados
+        ));
+    }
+
+    let obs: Vec<(&str, &String)> = rel
+        .etapas
+        .iter()
+        .flat_map(|e| e.observacoes.iter().map(move |o| (e.nome.as_str(), o)))
+        .collect();
+    if !obs.is_empty() {
+        md.push_str("\n### Observações\n\n");
+        for (etapa, texto) in obs {
+            md.push_str(&format!("- `{etapa}`: {}\n", sanitizar_texto_md(texto)));
+        }
+    }
+
+    md.push_str("\n## Pontos críticos deste addon\n\n");
+    let criticos: Vec<&Problema> = rel
+        .problemas
+        .iter()
+        .filter(|p| matches!(p.gravidade, Gravidade::Alta | Gravidade::Media))
+        .collect();
+    let opcionais: Vec<&Problema> = rel
+        .problemas
+        .iter()
+        .filter(|p| matches!(p.gravidade, Gravidade::Baixa | Gravidade::Info))
+        .collect();
+
+    if criticos.is_empty() {
+        md.push_str("Nenhum ponto crítico (Alta/Média) detectado neste addon.\n");
+    } else {
+        for p in &criticos {
+            md.push_str(&format!(
+                "### [{}] `{}`\n- **Evidência:** {}\n- **Detalhe:** {}\n- **Motivo:** {}\n- **Sugestão:** {}\n\n",
+                p.gravidade.rotulo(),
+                sanitizar_codigo_md(&p.arquivo),
+                p.evidencia.rotulo(),
+                sanitizar_texto_md(&p.detalhe),
+                sanitizar_texto_md(&p.motivo),
+                sanitizar_texto_md(&p.sugestao),
+            ));
+        }
+    }
+
+    if !opcionais.is_empty() {
+        md.push_str("\n### Melhorias opcionais (Baixa / Info)\n\n");
+        md.push_str("| Gravidade | Arquivo | Evidência | Detalhe e sugestão |\n");
+        md.push_str("|---|---|---|---|\n");
+        for p in opcionais.iter().take(15) {
+            md.push_str(&format!(
+                "| {} | `{}` | {} | {} — {} |\n",
+                p.gravidade.rotulo(),
+                sanitizar_codigo_md(&p.arquivo),
+                p.evidencia.rotulo(),
+                sanitizar_texto_md(&p.detalhe).replace('|', "\\|"),
+                sanitizar_texto_md(&p.sugestao).replace('|', "\\|"),
+            ));
+        }
+        if opcionais.len() > 15 {
+            md.push_str(&format!(
+                "\n*… e mais {} sugestão(ões) de baixa prioridade omitida(s).*\n",
+                opcionais.len() - 15
+            ));
+        }
+    }
+
+    if let Some(d) = &rel.desempenho {
+        md.push_str("\n## Desempenho medido\n\n");
+        md.push_str(&format!(
+            "- **Modo:** `{}` · **Ticks:** {} · **Veredito:** {}\n",
+            d.modo.como_texto(),
+            d.ticks_medidos,
             sanitizar_texto_md(&d.veredito_tempo)
         ));
         if let Some(ritmo) = d.ritmo_tick_ms_medio {
@@ -531,7 +672,7 @@ pub fn renderizar_markdown(rel: &Relatorio) -> String {
             md.push_str("\n### Principais chamadas à API (`.cpuprofile`, original)\n\n");
             md.push_str("| Função | Arquivo | Chamadas | Chamadas/tick | Tempo ativo |\n");
             md.push_str("|---|---|---:|---:|---:|\n");
-            for c in d.chamadas_antes.iter().take(20) {
+            for c in d.chamadas_antes.iter().take(10) {
                 md.push_str(&format!(
                     "| `{}` | `{}` | {} | {:.2} | {:.2} ms |\n",
                     sanitizar_codigo_md(&c.funcao),
@@ -581,47 +722,15 @@ pub fn renderizar_markdown(rel: &Relatorio) -> String {
         }
     }
 
-    md.push_str("\n## Escopo ainda não incluído nesta etapa\n\n");
-    if rel.desempenho.is_none() {
-        md.push_str(
-            "- Medição detalhada com profiler, `.mcstats` e jogador simulado (disponível com `bds_dir` configurado / `/analisar`).\n",
-        );
+    if !rel.verificacoes_ok.is_empty() {
+        md.push_str("\n## Verificações de integridade\n\n");
+        for v in &rel.verificacoes_ok {
+            md.push_str(&format!("- ✅ {v}\n"));
+        }
     }
+
     if !rel.opcoes_perda.tem_alguma_perda() {
-        md.push_str(
-            "- Opções com perda (paleta 256 cores, ícone 128×128 e áudio Ogg mono q2) não foram solicitadas neste pedido; ative explicitamente via flags/opções se quiser reduzir ainda mais mídia.\n",
-        );
-    }
-
-    md.push_str("\n## Problemas apontados\n\n");
-    if rel.problemas.is_empty() {
-        md.push_str("Nenhum problema estático identificado.\n");
-    } else {
-        for p in &rel.problemas {
-            md.push_str(&format!(
-                "### [{}] `{}`\n- **Evidência:** {}\n- **Detalhe:** {}\n- **Motivo:** {}\n- **Sugestão:** {}\n\n",
-                p.gravidade.rotulo(),
-                sanitizar_codigo_md(&p.arquivo),
-                p.evidencia.rotulo(),
-                sanitizar_texto_md(&p.detalhe),
-                sanitizar_texto_md(&p.motivo),
-                sanitizar_texto_md(&p.sugestao),
-            ));
-        }
-    }
-
-    if let Some(ia) = &rel.resumo_ia {
-        let limpo: String = ia
-            .chars()
-            .filter(|c| !c.is_control() || *c == '\n')
-            .collect();
-        let limpo = limpo.trim();
-        if !limpo.is_empty() {
-            md.push_str("\n## Resumo e próximos passos (gerado por IA)\n\n");
-            md.push_str("_Gerado apenas a partir das métricas/resultados acima (nenhum arquivo do addon foi enviado)._\n\n");
-            md.push_str(limpo);
-            md.push('\n');
-        }
+        md.push_str("\n> Dica: ative opções com perda (`perda_paleta`, `perda_icone`, `perda_audio`) se quiser reduzir mídia ainda mais.\n");
     }
 
     md.push_str("\n## Aviso obrigatório\n\n");

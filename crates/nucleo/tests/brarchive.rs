@@ -142,3 +142,71 @@ fn aplicar_brarchive_nativo_e_verificar_detecta_corrupcao_e_duplicata() {
     fs::write(opt.join("manifest.json"), manifest_ruim).expect("gravar manifest ruim");
     assert!(verificar_brarchive_pack(&orig, &opt, 64).is_err());
 }
+
+#[test]
+fn achatar_pastas_seguras_consolida_subpastas_e_preserva_pastas_por_caminho() {
+    let tmp = DirTemp::novo("achatar");
+    let bp = tmp.0.join("bp");
+    let rp = tmp.0.join("rp");
+
+    escrever(
+        &bp.join("manifest.json"),
+        br#"{"format_version":2,"header":{"name":"BP","uuid":"11111111-1111-4111-8111-111111111111","version":[1,0,0]},"modules":[{"type":"data","uuid":"22222222-2222-4222-8222-222222222222","version":[1,0,0]}]}"#,
+    );
+    escrever(
+        &rp.join("manifest.json"),
+        br#"{"format_version":2,"header":{"name":"RP","uuid":"33333333-3333-4333-8333-333333333333","version":[1,0,0]},"modules":[{"type":"resources","uuid":"44444444-4444-4444-8444-444444444444","version":[1,0,0]}]}"#,
+    );
+
+    // Pastas seguras que devem ser achatadas (incluindo colisao de nome)
+    escrever(&bp.join("blocks/a/b/foo.json"), br#"{"id":"a:foo"}"#);
+    escrever(&bp.join("blocks/c/foo.json"), br#"{"id":"c:foo"}"#);
+    escrever(&bp.join("blocks/a__b__foo.json"), br#"{"id":"raiz"}"#);
+    escrever(
+        &rp.join("models/blocks/sub/m.geo.json"),
+        br#"{"geo":"model"}"#,
+    );
+    escrever(
+        &rp.join("animations/sub/a.animation.json"),
+        br#"{"anim":"a"}"#,
+    );
+
+    // Pastas que NUNCA devem ser tocadas
+    escrever(&bp.join("loot_tables/sub/l.json"), br#"{"pools":[]}"#);
+    escrever(&bp.join("functions/sub/f.mcfunction"), b"say hi");
+    escrever(&bp.join("features/sub/feat.json"), br#"{}"#);
+    escrever(&rp.join("textures/blocks/sub/t.png"), b"\x89PNG");
+
+    let estrutura = nucleo::pacote::EstruturaPacote::McaddonPastas {
+        pastas_pack: vec!["bp".to_string(), "rp".to_string()],
+    };
+    let res = nucleo::etapas::pastas::achatar_pastas_seguras(&tmp.0, &estrutura, 64)
+        .expect("achatar pastas");
+    assert_eq!(res.status, nucleo::StatusEtapa::Aplicada);
+    assert_eq!(res.arquivos_alterados, 4);
+    assert_eq!(res.bytes_antes, res.bytes_depois);
+
+    // Subpastas seguras vazias foram removidas e colisao preservada
+    assert!(!bp.join("blocks/a").exists());
+    assert!(!bp.join("blocks/c").exists());
+    assert!(bp.join("blocks/a__b__foo.json").is_file());
+    assert!(bp.join("blocks/a__b__foo_1.json").is_file());
+    assert!(bp.join("blocks/c__foo.json").is_file());
+    assert!(rp.join("models/blocks/sub__m.geo.json").is_file());
+    assert!(rp.join("animations/sub__a.animation.json").is_file());
+
+    // Pastas sensiveis a caminho intactas
+    assert!(bp.join("loot_tables/sub/l.json").is_file());
+    assert!(bp.join("functions/sub/f.mcfunction").is_file());
+    assert!(bp.join("features/sub/feat.json").is_file());
+    assert!(rp.join("textures/blocks/sub/t.png").is_file());
+
+    // Consolidado em 1 unico blocks.brarchive e verificado com sucesso
+    let bp_orig = tmp.0.join("bp_copy");
+    nucleo::copiar_diretorio(&bp, &bp_orig).expect("copiar bp");
+    let br = aplicar_brarchive_nativo(&bp, 64).expect("aplicar brarchive");
+    assert!(bp.join("__brarchive/blocks.brarchive").is_file());
+    assert!(!bp.join("__brarchive/blocks/a.brarchive").exists());
+    assert!(br.archives_criados >= 1);
+    verificar_brarchive_pack(&bp_orig, &bp, 64).expect("verificar brarchive pos-achatamento");
+}

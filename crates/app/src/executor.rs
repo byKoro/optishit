@@ -636,6 +636,37 @@ fn executar_pipeline_etapa2(
         && res_sc.status == StatusEtapa::Aplicada
     {
         if quer_br {
+            if baseline_bds.is_some() {
+                let dir_sc_flat = dir_exec.join("snap_scripts_flat_br");
+                copiar_diretorio(dir_sc, &dir_sc_flat).map_err(|e| e.to_string())?;
+                if let Ok(res_flat) = etapas::pastas::achatar_pastas_seguras(
+                    &dir_sc_flat,
+                    &extraido.estrutura,
+                    config.limites.max_profundidade_json,
+                ) && res_flat.status == StatusEtapa::Aplicada
+                {
+                    let res_br_flat = servidor::otimizar_pasta_com_brarchive(
+                        &dir_sc_flat,
+                        &extraido.estrutura,
+                        bds_dir_ativo,
+                        bwrap_ativo(config),
+                        config.servidor.usar_brarchive_nativo_fallback,
+                        config.servidor.timeout_bds_seg,
+                        &config.limites,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    planos.push((
+                        dir_sc_flat,
+                        vec![
+                            res_json.clone(),
+                            res_png.clone(),
+                            res_sc.clone(),
+                            res_flat,
+                            res_br_flat,
+                        ],
+                    ));
+                }
+            }
             let dir_sc_br = dir_exec.join("snap_scripts_br");
             copiar_diretorio(dir_sc, &dir_sc_br).map_err(|e| e.to_string())?;
             let res_br = servidor::otimizar_pasta_com_brarchive(
@@ -677,6 +708,34 @@ fn executar_pipeline_etapa2(
     };
 
     if quer_br {
+        if baseline_bds.is_some() {
+            let dir_flat = dir_exec.join("snap_flat_br");
+            copiar_diretorio(&dir_json_png, &dir_flat).map_err(|e| e.to_string())?;
+            if let Ok(res_flat) = etapas::pastas::achatar_pastas_seguras(
+                &dir_flat,
+                &extraido.estrutura,
+                config.limites.max_profundidade_json,
+            ) && res_flat.status == StatusEtapa::Aplicada
+            {
+                let res_br_flat = servidor::otimizar_pasta_com_brarchive(
+                    &dir_flat,
+                    &extraido.estrutura,
+                    bds_dir_ativo,
+                    bwrap_ativo(config),
+                    config.servidor.usar_brarchive_nativo_fallback,
+                    config.servidor.timeout_bds_seg,
+                    &config.limites,
+                )
+                .map_err(|e| e.to_string())?;
+                let mut et = vec![res_json.clone(), res_png.clone()];
+                if let Some(rs) = &nota_scripts_fallback {
+                    et.push(rs.clone());
+                }
+                et.push(res_flat);
+                et.push(res_br_flat);
+                planos.push((dir_flat, et));
+            }
+        }
         let dir_br = dir_exec.join("snap_br");
         copiar_diretorio(&dir_json_png, &dir_br).map_err(|e| e.to_string())?;
         let res_br = servidor::otimizar_pasta_com_brarchive(
@@ -836,8 +895,10 @@ fn executar_pipeline_etapa2(
             };
             // Registra explicitamente as etapas opcionais que serao revertidas neste fallback
             for r in &resultados_plano {
-                if matches!(r.nome.as_str(), "brarchive" | "scripts_bundle")
-                    && r.status == StatusEtapa::Aplicada
+                if matches!(
+                    r.nome.as_str(),
+                    "achatar_pastas" | "brarchive" | "scripts_bundle"
+                ) && r.status == StatusEtapa::Aplicada
                     && !etapas_revertidas.iter().any(|ev| ev.nome == r.nome)
                 {
                     let mut rev = r.clone();
@@ -896,6 +957,16 @@ fn executar_pipeline_etapa2(
     {
         verificacoes_ok.push(
             "Scripts analisados via oxc_parser, agrupados com esbuild sem --minify-syntax e revalidados"
+                .to_string(),
+        );
+    }
+
+    if etapas_finais
+        .iter()
+        .any(|e| e.nome == "achatar_pastas" && e.status == StatusEtapa::Aplicada)
+    {
+        verificacoes_ok.push(
+            "Subpastas seguras (blocks/items/entities/recipes/models/animations) reagrupadas e validadas no BDS"
                 .to_string(),
         );
     }
