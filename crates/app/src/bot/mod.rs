@@ -19,11 +19,13 @@ use nucleo::{Compatibilidade, OpcoesPerda};
 use tokio::sync::mpsc;
 use twilight_gateway::{Event, EventTypeFlags, Intents, Shard, ShardId, StreamExt as _};
 use twilight_http::Client as HttpClient;
-use twilight_model::application::command::{
-    CommandOption, CommandOptionChoice, CommandOptionChoiceValue, CommandOptionType,
-};
 use twilight_model::application::interaction::application_command::CommandOptionValue;
+use twilight_model::application::interaction::modal::ModalInteractionComponent;
 use twilight_model::application::interaction::{Interaction, InteractionData};
+use twilight_model::channel::Attachment as DiscordAttachment;
+use twilight_model::channel::message::component::{
+    Component, FileUpload, Label, SelectMenu, SelectMenuOption, SelectMenuType,
+};
 use twilight_model::channel::message::embed::{Embed, EmbedImage};
 use twilight_model::channel::message::{AllowedMentions, MessageFlags};
 use twilight_model::http::attachment::Attachment;
@@ -31,7 +33,9 @@ use twilight_model::http::interaction::{
     InteractionResponse, InteractionResponseData, InteractionResponseType,
 };
 use twilight_model::id::Id;
-use twilight_model::id::marker::{ApplicationMarker, ChannelMarker, GuildMarker, UserMarker};
+use twilight_model::id::marker::{
+    ApplicationMarker, AttachmentMarker, ChannelMarker, GuildMarker, UserMarker,
+};
 
 use crate::config::Config;
 use crate::executor::{
@@ -168,7 +172,9 @@ pub async fn iniciar_bot(
                                 eprintln!("erro ao registrar comandos: {e}");
                             } else {
                                 comando_registrado = true;
-                                eprintln!("Comandos /otimizar e /analisar registrados.");
+                                eprintln!(
+                                    "Comandos /otimizar e /analisar registrados (modal nativo, sem opções no slash)."
+                                );
                             }
                         }
                     }
@@ -196,104 +202,109 @@ async fn registrar_comandos(
     app_id: Id<ApplicationMarker>,
     guild_id: u64,
 ) -> Result<(), String> {
-    let opcoes = vec![
-        CommandOption {
-            autocomplete: None,
-            channel_types: None,
-            choices: None,
-            description: "Arquivo .mcaddon ou .mcpack para otimizar".to_string(),
-            description_localizations: None,
-            file_types: Some(vec![".mcaddon".to_string(), ".mcpack".to_string()]),
-            kind: CommandOptionType::Attachment,
-            max_length: None,
-            max_value: None,
-            min_length: None,
-            min_value: None,
-            name: "arquivo".to_string(),
-            name_localizations: None,
-            options: None,
-            required: Some(true),
-        },
-        CommandOption {
-            autocomplete: None,
-            channel_types: None,
-            choices: Some(vec![
-                CommandOptionChoice {
-                    name: "Básico — compatível, sem perda".to_string(),
-                    name_localizations: None,
-                    value: CommandOptionChoiceValue::String("basico".to_string()),
-                },
-                CommandOptionChoice {
-                    name: "Médio — 1.26.40+, .brarchive, sem perda".to_string(),
-                    name_localizations: None,
-                    value: CommandOptionChoiceValue::String("medio".to_string()),
-                },
-                CommandOptionChoice {
-                    name: "Máximo — 1.26.40+, reduz mídia (com perda + amostras)".to_string(),
-                    name_localizations: None,
-                    value: CommandOptionChoiceValue::String("maximo".to_string()),
-                },
-            ]),
-            description: "Escolha o nível de otimização".to_string(),
-            description_localizations: None,
-            file_types: None,
-            kind: CommandOptionType::String,
-            max_length: None,
-            max_value: None,
-            min_length: None,
-            min_value: None,
-            name: "modo".to_string(),
-            name_localizations: None,
-            options: None,
-            required: Some(true),
-        },
-        CommandOption {
-            autocomplete: None,
-            channel_types: None,
-            choices: None,
-            description: "Sou o autor ou tenho permissão para otimizar este addon".to_string(),
-            description_localizations: None,
-            file_types: None,
-            kind: CommandOptionType::Boolean,
-            max_length: None,
-            max_value: None,
-            min_length: None,
-            min_value: None,
-            name: "confirmo_permissao".to_string(),
-            name_localizations: None,
-            options: None,
-            required: Some(true),
-        },
-    ];
-
     let client = http.interaction(app_id);
     for (nome, descricao) in [
         (
             "otimizar",
-            "Otimiza um addon Bedrock sem perda (JSON, PNG, scripts, .brarchive e zip).",
+            "Abre o formulário para otimizar seu addon Bedrock (use apenas addons seus ou com permissão).",
         ),
         (
             "analisar",
-            "Otimiza e faz análise completa de desempenho (profiler, .mcstats e jogador simulado).",
+            "Abre o formulário para otimizar e analisar desempenho (use apenas addons seus ou com permissão).",
         ),
     ] {
         if guild_id > 0 {
             client
                 .create_guild_command(Id::<GuildMarker>::new(guild_id))
                 .chat_input(nome, descricao)
-                .command_options(&opcoes)
+                .command_options(&[])
                 .await
                 .map_err(|e| e.to_string())?;
         } else {
             client
                 .create_global_command()
                 .chat_input(nome, descricao)
-                .command_options(&opcoes)
+                .command_options(&[])
                 .await
                 .map_err(|e| e.to_string())?;
         }
     }
     Ok(())
+}
+
+fn construir_modal_otimizacao(modo: ModoExecucao) -> InteractionResponse {
+    let (custom_id, titulo) = match modo {
+        ModoExecucao::Otimizar => ("modal_otimizar", "Otimizar Addon Bedrock"),
+        ModoExecucao::Analisar => ("modal_analisar", "Analisar Desempenho do Addon"),
+    };
+
+    let campo_arquivo = Component::Label(Label {
+        id: None,
+        label: "Arquivo do addon".to_string(),
+        description: Some(
+            "Envie seu .mcaddon ou .mcpack (somente addons seus ou com permissão).".to_string(),
+        ),
+        component: Box::new(Component::FileUpload(FileUpload {
+            custom_id: "arquivo".to_string(),
+            id: None,
+            max_values: Some(1),
+            min_values: Some(1),
+            required: Some(true),
+            // Sem filtro de extensao para nao bloquear .mcaddon/.mcpack no seletor mobile
+            file_types: None,
+        })),
+    });
+
+    let campo_modo = Component::Label(Label {
+        id: None,
+        label: "Nível de otimização".to_string(),
+        description: Some("Escolha entre Básico, Médio (recomendado) ou Máximo.".to_string()),
+        component: Box::new(Component::SelectMenu(SelectMenu {
+            channel_types: None,
+            custom_id: "modo".to_string(),
+            default_values: None,
+            disabled: false,
+            id: None,
+            kind: SelectMenuType::Text,
+            max_values: Some(1),
+            min_values: Some(1),
+            options: Some(vec![
+                SelectMenuOption {
+                    default: false,
+                    description: Some("Compatível, sem perda (JSON, PNG e scripts)".to_string()),
+                    emoji: None,
+                    label: "Básico".to_string(),
+                    value: "basico".to_string(),
+                },
+                SelectMenuOption {
+                    default: true,
+                    description: Some("1.26.40+, .brarchive + achatamento, sem perda".to_string()),
+                    emoji: None,
+                    label: "Médio (Recomendado)".to_string(),
+                    value: "medio".to_string(),
+                },
+                SelectMenuOption {
+                    default: false,
+                    description: Some("1.26.40+, reduz mídia (com perda + amostras)".to_string()),
+                    emoji: None,
+                    label: "Máximo".to_string(),
+                    value: "maximo".to_string(),
+                },
+            ]),
+            placeholder: Some("Escolha o nível de otimização".to_string()),
+            required: Some(true),
+        })),
+    });
+
+    InteractionResponse {
+        kind: InteractionResponseType::Modal,
+        data: Some(InteractionResponseData {
+            components: Some(vec![campo_arquivo, campo_modo]),
+            custom_id: Some(custom_id.to_string()),
+            title: Some(titulo.to_string()),
+            ..Default::default()
+        }),
+    }
 }
 
 async fn responder_texto_imediato(
@@ -331,83 +342,181 @@ async fn tratar_interacao(
     interaction: Interaction,
 ) {
     let recebido_em = Instant::now();
-    let Some(InteractionData::ApplicationCommand(cmd)) = &interaction.data else {
-        return;
-    };
-    let modo = match cmd.name.as_str() {
-        "otimizar" => ModoExecucao::Otimizar,
-        "analisar" => ModoExecucao::Analisar,
-        _ => return,
-    };
+    match interaction.data.clone() {
+        Some(InteractionData::ApplicationCommand(cmd)) => {
+            let modo = match cmd.name.as_str() {
+                "otimizar" => ModoExecucao::Otimizar,
+                "analisar" => ModoExecucao::Analisar,
+                _ => return,
+            };
 
-    let mut arquivo_id = None;
-    let mut compat = Compatibilidade::Min12640;
-    let mut modo_rotulo: &'static str = "Médio (1.26.40+, sem perda)";
-    let mut confirmo_permissao = false;
-    let mut opcoes_perda = OpcoesPerda::default();
+            let mut arquivo_id = None;
+            let mut compat = Compatibilidade::Min12640;
+            let mut modo_rotulo: &'static str = "Médio (1.26.40+, sem perda)";
+            let mut opcoes_perda = OpcoesPerda::default();
 
-    for opt in &cmd.options {
-        match (opt.name.as_str(), &opt.value) {
-            ("arquivo", CommandOptionValue::Attachment(id)) => arquivo_id = Some(*id),
-            ("modo", CommandOptionValue::String(s)) => {
-                (compat, opcoes_perda, modo_rotulo) = resolver_modo_otimizacao(s);
-            }
-            // Fallback para clientes Discord com definicao antiga em cache
-            ("compatibilidade", CommandOptionValue::String(s)) => {
-                if s == "1.26.40+" {
-                    compat = Compatibilidade::Min12640;
-                    modo_rotulo = "Médio (1.26.40+, sem perda)";
-                } else {
-                    compat = Compatibilidade::Compativel;
-                    modo_rotulo = "Básico (sem perda)";
+            for opt in &cmd.options {
+                match (opt.name.as_str(), &opt.value) {
+                    ("arquivo", CommandOptionValue::Attachment(id)) => arquivo_id = Some(*id),
+                    ("modo", CommandOptionValue::String(s)) => {
+                        (compat, opcoes_perda, modo_rotulo) = resolver_modo_otimizacao(s);
+                    }
+                    // Fallback para clientes Discord com definicao antiga em cache
+                    ("compatibilidade", CommandOptionValue::String(s)) => {
+                        if s == "1.26.40+" {
+                            compat = Compatibilidade::Min12640;
+                            modo_rotulo = "Médio (1.26.40+, sem perda)";
+                        } else {
+                            compat = Compatibilidade::Compativel;
+                            modo_rotulo = "Básico (sem perda)";
+                        }
+                    }
+                    ("maximo", CommandOptionValue::Boolean(b)) => opcoes_perda.modo_maximo = *b,
+                    ("perda_paleta", CommandOptionValue::Boolean(b)) => {
+                        opcoes_perda.paleta_256 = *b;
+                    }
+                    ("perda_icone", CommandOptionValue::Boolean(b)) => opcoes_perda.icone_128 = *b,
+                    ("perda_audio", CommandOptionValue::Boolean(b)) => {
+                        opcoes_perda.audio_ogg_mono = *b;
+                    }
+                    _ => {}
                 }
             }
-            ("confirmo_permissao", CommandOptionValue::Boolean(b)) => confirmo_permissao = *b,
-            ("maximo", CommandOptionValue::Boolean(b)) => opcoes_perda.modo_maximo = *b,
-            ("perda_paleta", CommandOptionValue::Boolean(b)) => opcoes_perda.paleta_256 = *b,
-            ("perda_icone", CommandOptionValue::Boolean(b)) => opcoes_perda.icone_128 = *b,
-            ("perda_audio", CommandOptionValue::Boolean(b)) => opcoes_perda.audio_ogg_mono = *b,
-            _ => {}
+
+            // Caminho normal: comando slash sem opcoes abre o Modal nativo
+            let Some(anexo_id) = arquivo_id else {
+                let modal = construir_modal_otimizacao(modo);
+                if let Err(e) = http
+                    .interaction(interaction.application_id)
+                    .create_response(interaction.id, &interaction.token, &modal)
+                    .await
+                {
+                    eprintln!("erro ao abrir modal: {e}");
+                }
+                return;
+            };
+
+            let Some(anexo) = cmd
+                .resolved
+                .as_ref()
+                .and_then(|r| r.attachments.get(&anexo_id))
+            else {
+                responder_texto_imediato(
+                    &http,
+                    &interaction,
+                    "Não foi possível localizar o anexo enviado.".to_string(),
+                    true,
+                )
+                .await;
+                return;
+            };
+
+            enfileirar_anexo_interacao(
+                http,
+                config,
+                tx_fila,
+                limitador,
+                contador_fila,
+                interaction,
+                recebido_em,
+                modo,
+                compat,
+                opcoes_perda,
+                modo_rotulo,
+                anexo,
+            )
+            .await;
         }
+        Some(InteractionData::ModalSubmit(modal)) => {
+            let modo = match modal.custom_id.as_str() {
+                "modal_otimizar" => ModoExecucao::Otimizar,
+                "modal_analisar" => ModoExecucao::Analisar,
+                _ => return,
+            };
+
+            let mut arquivo_id: Option<Id<AttachmentMarker>> = None;
+            let mut modo_val: Option<String> = None;
+
+            for comp in &modal.components {
+                let inner = match comp {
+                    ModalInteractionComponent::Label(lbl) => lbl.component.as_ref(),
+                    outro => outro,
+                };
+                match inner {
+                    ModalInteractionComponent::FileUpload(fu) if fu.custom_id == "arquivo" => {
+                        arquivo_id = fu.values.first().copied();
+                    }
+                    ModalInteractionComponent::StringSelect(ss) if ss.custom_id == "modo" => {
+                        modo_val = ss.values.first().cloned();
+                    }
+                    _ => {}
+                }
+            }
+
+            let Some(att_id) = arquivo_id else {
+                responder_texto_imediato(
+                    &http,
+                    &interaction,
+                    "Anexe um arquivo `.mcaddon` ou `.mcpack` no formulário.".to_string(),
+                    true,
+                )
+                .await;
+                return;
+            };
+
+            let Some(anexo) = modal
+                .resolved
+                .as_ref()
+                .and_then(|r| r.attachments.get(&att_id))
+            else {
+                responder_texto_imediato(
+                    &http,
+                    &interaction,
+                    "Não foi possível localizar o arquivo enviado no formulário.".to_string(),
+                    true,
+                )
+                .await;
+                return;
+            };
+
+            let (compat, opcoes_perda, modo_rotulo) =
+                resolver_modo_otimizacao(modo_val.as_deref().unwrap_or("medio"));
+
+            enfileirar_anexo_interacao(
+                http,
+                config,
+                tx_fila,
+                limitador,
+                contador_fila,
+                interaction,
+                recebido_em,
+                modo,
+                compat,
+                opcoes_perda,
+                modo_rotulo,
+                anexo,
+            )
+            .await;
+        }
+        _ => {}
     }
+}
 
-    if !confirmo_permissao {
-        responder_texto_imediato(
-            &http,
-            &interaction,
-            "É necessário confirmar (`confirmo_permissao = True`) que você é o autor ou tem permissão para otimizar este addon.".to_string(),
-            true,
-        )
-        .await;
-        return;
-    }
-
-    let Some(anexo_id) = arquivo_id else {
-        responder_texto_imediato(
-            &http,
-            &interaction,
-            "Anexe um arquivo `.mcaddon` ou `.mcpack`.".to_string(),
-            true,
-        )
-        .await;
-        return;
-    };
-
-    let Some(anexo) = cmd
-        .resolved
-        .as_ref()
-        .and_then(|r| r.attachments.get(&anexo_id))
-    else {
-        responder_texto_imediato(
-            &http,
-            &interaction,
-            "Não foi possível localizar o anexo enviado.".to_string(),
-            true,
-        )
-        .await;
-        return;
-    };
-
+#[allow(clippy::too_many_arguments)]
+async fn enfileirar_anexo_interacao(
+    http: Arc<HttpClient>,
+    config: Arc<Config>,
+    tx_fila: mpsc::Sender<TrabalhoFila>,
+    limitador: Arc<Mutex<LimitadorTaxa>>,
+    contador_fila: Arc<Mutex<ContadorFila>>,
+    interaction: Interaction,
+    recebido_em: Instant,
+    modo: ModoExecucao,
+    compat: Compatibilidade,
+    opcoes_perda: OpcoesPerda,
+    modo_rotulo: &'static str,
+    anexo: &DiscordAttachment,
+) {
     let limite_efetivo = interaction
         .attachment_size_limit
         .min(config.limites.max_upload_bytes);
@@ -1142,4 +1251,41 @@ fn truncar_texto(texto: &str, max_chars: usize) -> String {
     let mut out: String = texto.chars().take(max_chars.saturating_sub(3)).collect();
     out.push_str("...");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modal_otimizacao_serializa_label_file_upload_e_select_com_tres_niveis() {
+        let modal = construir_modal_otimizacao(ModoExecucao::Otimizar);
+        let json = serde_json::to_value(&modal).expect("serializar modal");
+
+        assert_eq!(json["type"], 9);
+        assert_eq!(json["data"]["custom_id"], "modal_otimizar");
+        let comps = json["data"]["components"]
+            .as_array()
+            .expect("components array");
+        assert_eq!(comps.len(), 2);
+
+        // Campo 0: Label (18) -> FileUpload (19) sem restricao de file_types
+        assert_eq!(comps[0]["type"], 18);
+        assert_eq!(comps[0]["component"]["type"], 19);
+        assert_eq!(comps[0]["component"]["custom_id"], "arquivo");
+        assert!(comps[0]["component"].get("file_types").is_none());
+
+        // Campo 1: Label (18) -> SelectMenu (3) com 3 niveis
+        assert_eq!(comps[1]["type"], 18);
+        assert_eq!(comps[1]["component"]["type"], 3);
+        assert_eq!(comps[1]["component"]["custom_id"], "modo");
+        let opts = comps[1]["component"]["options"]
+            .as_array()
+            .expect("options array");
+        assert_eq!(opts.len(), 3);
+        assert_eq!(opts[0]["value"], "basico");
+        assert_eq!(opts[1]["value"], "medio");
+        assert_eq!(opts[1]["default"], true);
+        assert_eq!(opts[2]["value"], "maximo");
+    }
 }
