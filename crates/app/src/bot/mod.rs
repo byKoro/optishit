@@ -6,6 +6,7 @@
 //! - Escape seguro de nomes/logs e `AllowedMentions::default()` em todas as mensagens.
 
 pub mod download;
+pub mod progresso_gif;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -23,6 +24,7 @@ use twilight_model::application::command::{
 };
 use twilight_model::application::interaction::application_command::CommandOptionValue;
 use twilight_model::application::interaction::{Interaction, InteractionData};
+use twilight_model::channel::message::embed::{Embed, EmbedImage};
 use twilight_model::channel::message::{AllowedMentions, MessageFlags};
 use twilight_model::http::attachment::Attachment;
 use twilight_model::http::interaction::{
@@ -49,6 +51,7 @@ struct TrabalhoFila {
     nome_entrada: String,
     compatibilidade: Compatibilidade,
     modo: ModoExecucao,
+    modo_rotulo: &'static str,
     opcoes_perda: OpcoesPerda,
     recebido_em: Instant,
     interaction_token: String,
@@ -216,17 +219,22 @@ async fn registrar_comandos(
             channel_types: None,
             choices: Some(vec![
                 CommandOptionChoice {
-                    name: "Compatível (sem .brarchive)".to_string(),
+                    name: "Básico — compatível, sem perda".to_string(),
                     name_localizations: None,
-                    value: CommandOptionChoiceValue::String("compativel".to_string()),
+                    value: CommandOptionChoiceValue::String("basico".to_string()),
                 },
                 CommandOptionChoice {
-                    name: "Menor (1.26.40+, com .brarchive)".to_string(),
+                    name: "Médio — 1.26.40+, .brarchive, sem perda".to_string(),
                     name_localizations: None,
-                    value: CommandOptionChoiceValue::String("1.26.40+".to_string()),
+                    value: CommandOptionChoiceValue::String("medio".to_string()),
+                },
+                CommandOptionChoice {
+                    name: "Máximo — 1.26.40+, reduz mídia (com perda + amostras)".to_string(),
+                    name_localizations: None,
+                    value: CommandOptionChoiceValue::String("maximo".to_string()),
                 },
             ]),
-            description: "Escolha a compatibilidade desejada".to_string(),
+            description: "Escolha o nível de otimização".to_string(),
             description_localizations: None,
             file_types: None,
             kind: CommandOptionType::String,
@@ -234,7 +242,7 @@ async fn registrar_comandos(
             max_value: None,
             min_length: None,
             min_value: None,
-            name: "compatibilidade".to_string(),
+            name: "modo".to_string(),
             name_localizations: None,
             options: None,
             required: Some(true),
@@ -243,8 +251,7 @@ async fn registrar_comandos(
             autocomplete: None,
             channel_types: None,
             choices: None,
-            description: "Confirmo que sou o autor ou tenho permissão para otimizar este addon"
-                .to_string(),
+            description: "Sou o autor ou tenho permissão para otimizar este addon".to_string(),
             description_localizations: None,
             file_types: None,
             kind: CommandOptionType::Boolean,
@@ -257,22 +264,6 @@ async fn registrar_comandos(
             options: None,
             required: Some(true),
         },
-        opcao_bool_opcional(
-            "maximo",
-            "Compressão máxima sem perda (mais lenta, sem alterar pixels ou som)",
-        ),
-        opcao_bool_opcional(
-            "perda_paleta",
-            "Com perda: reduz texturas PNG para 256 cores (gera amostra antes/depois)",
-        ),
-        opcao_bool_opcional(
-            "perda_icone",
-            "Com perda: reduz pack_icon.png para 128x128 (gera amostra antes/depois)",
-        ),
-        opcao_bool_opcional(
-            "perda_audio",
-            "Com perda: converte .ogg para mono qualidade 2 via ffmpeg (gera amostra)",
-        ),
     ];
 
     let client = http.interaction(app_id);
@@ -350,19 +341,26 @@ async fn tratar_interacao(
     };
 
     let mut arquivo_id = None;
-    let mut compat = Compatibilidade::Compativel;
+    let mut compat = Compatibilidade::Min12640;
+    let mut modo_rotulo: &'static str = "Médio (1.26.40+, sem perda)";
     let mut confirmo_permissao = false;
     let mut opcoes_perda = OpcoesPerda::default();
 
     for opt in &cmd.options {
         match (opt.name.as_str(), &opt.value) {
             ("arquivo", CommandOptionValue::Attachment(id)) => arquivo_id = Some(*id),
+            ("modo", CommandOptionValue::String(s)) => {
+                (compat, opcoes_perda, modo_rotulo) = resolver_modo_otimizacao(s);
+            }
+            // Fallback para clientes Discord com definicao antiga em cache
             ("compatibilidade", CommandOptionValue::String(s)) => {
-                compat = if s == "1.26.40+" {
-                    Compatibilidade::Min12640
+                if s == "1.26.40+" {
+                    compat = Compatibilidade::Min12640;
+                    modo_rotulo = "Médio (1.26.40+, sem perda)";
                 } else {
-                    Compatibilidade::Compativel
-                };
+                    compat = Compatibilidade::Compativel;
+                    modo_rotulo = "Básico (sem perda)";
+                }
             }
             ("confirmo_permissao", CommandOptionValue::Boolean(b)) => confirmo_permissao = *b,
             ("maximo", CommandOptionValue::Boolean(b)) => opcoes_perda.modo_maximo = *b,
@@ -458,15 +456,26 @@ async fn tratar_interacao(
     };
 
     let nome_seguro = escapar_discord(&anexo.filename);
-    // Resposta imediata efemera (meta < 3 s) com barra de loading inicial
+    // Resposta imediata efemera (< 3 s) sem upload pesado, seguida pelo GIF animado em embed
     responder_texto_imediato(
         &http,
         &interaction,
         format!(
-            "⏳ Recebido `{nome_seguro}` ({}) — Posição na fila: **#{posicao}**\n`[░░░░░░░░░░] 0%` — Na fila...\n_Vou enviar o addon otimizado e o relatório no seu **privado (DM)** assim que terminar._",
+            "⏳ Recebido `{nome_seguro}` ({}) — Posição na fila: **#{posicao}** ({modo_rotulo}).",
             formatar_bytes(anexo.size)
         ),
         true,
+    )
+    .await;
+    atualizar_progresso_interacao(
+        &http,
+        interaction.application_id,
+        &interaction.token,
+        recebido_em,
+        &nome_seguro,
+        modo_rotulo,
+        0,
+        &format!("Posição na fila: #{posicao} — aguardando início..."),
     )
     .await;
 
@@ -505,6 +514,7 @@ async fn tratar_interacao(
         nome_entrada: anexo.filename.clone(),
         compatibilidade: compat,
         modo,
+        modo_rotulo,
         opcoes_perda,
         recebido_em,
         interaction_token: interaction.token,
@@ -544,12 +554,16 @@ async fn processar_trabalho_fila(
     };
 
     let nome_seguro = escapar_discord(&job.nome_entrada);
+    let modo_rotulo = job.modo_rotulo;
     atualizar_progresso_interacao(
         http,
         job.application_id,
         &job.interaction_token,
         job.recebido_em,
-        &formatar_progresso_discord(&nome_seguro, 5, "Iniciando otimização isolada..."),
+        &nome_seguro,
+        modo_rotulo,
+        5,
+        "Iniciando otimização isolada...",
     )
     .await;
 
@@ -577,7 +591,10 @@ async fn processar_trabalho_fila(
                     app_id_prog,
                     &token_prog,
                     recebido_prog,
-                    &formatar_progresso_discord(&nome_prog, est.percentual(), est.descricao()),
+                    &nome_prog,
+                    modo_rotulo,
+                    est.percentual(),
+                    est.descricao(),
                 )
                 .await;
                 ultimo_envio = Some(Instant::now());
@@ -594,7 +611,10 @@ async fn processar_trabalho_fila(
                 app_id_prog,
                 &token_prog,
                 recebido_prog,
-                &formatar_progresso_discord(&nome_prog, est.percentual(), est.descricao()),
+                &nome_prog,
+                modo_rotulo,
+                est.percentual(),
+                est.descricao(),
             )
             .await;
         }
@@ -623,11 +643,10 @@ async fn processar_trabalho_fila(
                 job.application_id,
                 &job.interaction_token,
                 job.recebido_em,
-                &formatar_progresso_discord(
-                    &nome_seguro,
-                    98,
-                    "Gerando relatório e enviando no seu privado...",
-                ),
+                &nome_seguro,
+                modo_rotulo,
+                98,
+                "Gerando relatório e enviando no seu privado...",
             )
             .await;
             crate::ia::enriquecer_relatorio_com_ia_se_ativo(&mut rel, &config.ia).await;
@@ -772,6 +791,8 @@ async fn processar_trabalho_fila(
                     .interaction(job.application_id)
                     .update_response(&job.interaction_token)
                     .content(Some(&texto_truncado))
+                    .keep_attachment_ids(&[])
+                    .embeds(Some(&[]))
                     .await
                     .is_ok()
             {
@@ -896,31 +917,86 @@ async fn enviar_efemero_ou_dm(
     false
 }
 
-fn formatar_progresso_discord(nome_seguro: &str, pct: u8, descricao: &str) -> String {
-    let pct_clamped = pct.min(100);
-    let cheios = (pct_clamped as usize) / 10;
-    let vazios = 10usize.saturating_sub(cheios);
-    let barra = format!("{}{}", "█".repeat(cheios), "░".repeat(vazios));
-    format!(
-        "⏳ Otimizando `{nome_seguro}`\n`[{barra}] {pct_clamped}%` — {descricao}\n_O resultado será enviado no seu privado (DM)._"
-    )
+fn resolver_modo_otimizacao(valor: &str) -> (Compatibilidade, OpcoesPerda, &'static str) {
+    match valor {
+        "basico" => (
+            Compatibilidade::Compativel,
+            OpcoesPerda::default(),
+            "Básico (sem perda)",
+        ),
+        "maximo" => (
+            Compatibilidade::Min12640,
+            OpcoesPerda {
+                paleta_256: true,
+                icone_128: true,
+                audio_ogg_mono: true,
+                modo_maximo: true,
+            },
+            "Máximo (1.26.40+, com perda)",
+        ),
+        _ => (
+            Compatibilidade::Min12640,
+            OpcoesPerda::default(),
+            "Médio (1.26.40+, sem perda)",
+        ),
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn atualizar_progresso_interacao(
     http: &HttpClient,
     app_id: Id<ApplicationMarker>,
     token: &str,
     recebido_em: Instant,
-    conteudo: &str,
+    nome_seguro: &str,
+    modo_rotulo: &str,
+    pct: u8,
+    descricao: &str,
 ) {
     if recebido_em.elapsed() >= LIMITE_TOKEN_INTERACAO {
         return;
     }
-    let texto = truncar_texto(conteudo, MAX_CONTEUDO_DISCORD);
+    let pct_c = pct.min(100);
+    let gif_bytes = progresso_gif::gerar_gif_barra_progresso(pct_c);
+    let nome_gif = format!("progresso_{pct_c}.gif");
+    let embed = Embed {
+        author: None,
+        color: Some(if pct_c >= 100 { 0x23A55A } else { 0x5865F2 }),
+        description: Some(format!("**Modo:** {modo_rotulo}\n**Etapa:** {descricao}")),
+        fields: Vec::new(),
+        flags: None,
+        footer: None,
+        image: Some(EmbedImage {
+            url: format!("attachment://{nome_gif}"),
+            height: Some(56),
+            width: Some(440),
+            proxy_url: None,
+            content_type: None,
+            placeholder: None,
+            placeholder_version: None,
+            flags: None,
+        }),
+        kind: "rich".to_string(),
+        provider: None,
+        thumbnail: None,
+        timestamp: None,
+        title: Some(if pct_c >= 100 {
+            truncar_texto(&format!("✅ Concluído — {nome_seguro}"), 250)
+        } else {
+            truncar_texto(&format!("⏳ Otimizando {nome_seguro}"), 250)
+        }),
+        url: None,
+        video: None,
+    };
+    let anexos = [Attachment::from_bytes(nome_gif, gif_bytes, 1)];
+    let embeds = [embed];
     let _ = http
         .interaction(app_id)
         .update_response(token)
-        .content(Some(&texto))
+        .content(Some(""))
+        .keep_attachment_ids(&[])
+        .attachments(&anexos)
+        .embeds(Some(&embeds))
         .await;
 }
 
@@ -938,9 +1014,10 @@ async fn notificar_pos_envio(
             job.application_id,
             &job.interaction_token,
             job.recebido_em,
-            &format!(
-                "✅ Concluído! `[██████████] 100%`\nEnviei o addon otimizado e o relatório de `{nome_seguro}` no seu **privado (DM)**."
-            ),
+            nome_seguro,
+            job.modo_rotulo,
+            100,
+            "Addon otimizado e relatório enviados no seu privado (DM).",
         )
         .await;
 
@@ -965,7 +1042,10 @@ async fn notificar_pos_envio(
             job.application_id,
             &job.interaction_token,
             job.recebido_em,
-            "✅ Concluído! `[██████████] 100%` — Entregue abaixo em mensagem privada (só você vê).",
+            nome_seguro,
+            job.modo_rotulo,
+            100,
+            "Entregue abaixo em mensagem privada (só você vê).",
         )
         .await;
     } else if let Some(cid) = job.channel_id {
@@ -1010,26 +1090,6 @@ fn sanitizar_nome_saida(nome: &str, ext: &str) -> String {
         format!("addon_{ext}")
     } else {
         sem_ext
-    }
-}
-
-fn opcao_bool_opcional(nome: &str, descricao: &str) -> CommandOption {
-    CommandOption {
-        autocomplete: None,
-        channel_types: None,
-        choices: None,
-        description: descricao.to_string(),
-        description_localizations: None,
-        file_types: None,
-        kind: CommandOptionType::Boolean,
-        max_length: None,
-        max_value: None,
-        min_length: None,
-        min_value: None,
-        name: nome.to_string(),
-        name_localizations: None,
-        options: None,
-        required: Some(false),
     }
 }
 
