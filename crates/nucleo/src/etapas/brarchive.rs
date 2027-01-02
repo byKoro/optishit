@@ -647,7 +647,49 @@ fn inserir_pack_optimization_version(
     Ok(())
 }
 
-fn remover_dirs_vazios(pasta: &Path) -> Result<(), ErroNucleo> {
+/// Remove arquivos `.brarchive` sem conteudo real (cabecalho de 16 bytes com 0 entradas ou
+/// contendo apenas placeholders de tamanho 0) e apaga pastas vazias em todo o pack.
+pub fn limpar_brarchives_vazios(pasta_pack: &Path) -> Result<usize, ErroNucleo> {
+    let br_root = pasta_pack.join("__brarchive");
+    let mut removidos = 0usize;
+    if br_root.is_dir() {
+        limpar_brarchives_vazios_rec(&br_root, &mut removidos)?;
+    }
+    remover_dirs_vazios(pasta_pack)?;
+    Ok(removidos)
+}
+
+fn limpar_brarchives_vazios_rec(pasta: &Path, removidos: &mut usize) -> Result<(), ErroNucleo> {
+    let entradas =
+        fs::read_dir(pasta).map_err(|e| ErroNucleo::io(pasta.display().to_string(), e))?;
+    for item in entradas {
+        let item = item.map_err(|e| ErroNucleo::io(pasta.display().to_string(), e))?;
+        let path = item.path();
+        let tipo = item
+            .file_type()
+            .map_err(|e| ErroNucleo::io(path.display().to_string(), e))?;
+        if tipo.is_dir() {
+            limpar_brarchives_vazios_rec(&path, removidos)?;
+        } else if tipo.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("brarchive"))
+        {
+            let bytes =
+                fs::read(&path).map_err(|e| ErroNucleo::io(path.display().to_string(), e))?;
+            if ler_brarchive(&bytes)?.is_empty() {
+                fs::remove_file(&path)
+                    .map_err(|e| ErroNucleo::io(path.display().to_string(), e))?;
+                *removidos += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Remove recursivamente subpastas vazias abaixo de `pasta`, preservando a propria `pasta`.
+pub fn remover_dirs_vazios(pasta: &Path) -> Result<(), ErroNucleo> {
     remover_dirs_vazios_rec(pasta, true)
 }
 

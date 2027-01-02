@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use nucleo::etapas::brarchive::{
     MAGIC_BRARCHIVE, VERSAO_BRARCHIVE, aplicar_brarchive_nativo, escrever_brarchive, ler_brarchive,
-    verificar_brarchive_pack,
+    limpar_brarchives_vazios, verificar_brarchive_pack,
 };
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -163,6 +163,22 @@ fn achatar_pastas_seguras_consolida_subpastas_e_preserva_pastas_por_caminho() {
     escrever(&bp.join("blocks/c/foo.json"), br#"{"id":"c:foo"}"#);
     escrever(&bp.join("blocks/a__b__foo.json"), br#"{"id":"raiz"}"#);
     escrever(
+        &bp.join("worldgen/processors/sub/p.json"),
+        br#"{"format_version":"1.26.10"}"#,
+    );
+    escrever(
+        &bp.join("worldgen/structure_sets/sub/ss.json"),
+        br#"{"format_version":"1.26.10"}"#,
+    );
+    escrever(
+        &bp.join("worldgen/structures/sub/s.json"),
+        br#"{"format_version":"1.26.10"}"#,
+    );
+    escrever(
+        &bp.join("worldgen/template_pools/sub/tp.json"),
+        br#"{"format_version":"1.26.10"}"#,
+    );
+    escrever(
         &rp.join("models/blocks/sub/m.geo.json"),
         br#"{"geo":"model"}"#,
     );
@@ -170,11 +186,16 @@ fn achatar_pastas_seguras_consolida_subpastas_e_preserva_pastas_por_caminho() {
         &rp.join("animations/sub/a.animation.json"),
         br#"{"anim":"a"}"#,
     );
+    escrever(
+        &rp.join("block_culling/sub/glass.json"),
+        br#"{"format_version":"1.21.80"}"#,
+    );
 
     // Pastas que NUNCA devem ser tocadas
     escrever(&bp.join("loot_tables/sub/l.json"), br#"{"pools":[]}"#);
     escrever(&bp.join("functions/sub/f.mcfunction"), b"say hi");
     escrever(&bp.join("features/sub/feat.json"), br#"{}"#);
+    escrever(&bp.join("structures/sub/a.mcstructure"), b"NBT");
     escrever(&rp.join("textures/blocks/sub/t.png"), b"\x89PNG");
 
     let estrutura = nucleo::pacote::EstruturaPacote::McaddonPastas {
@@ -183,7 +204,7 @@ fn achatar_pastas_seguras_consolida_subpastas_e_preserva_pastas_por_caminho() {
     let res = nucleo::etapas::pastas::achatar_pastas_seguras(&tmp.0, &estrutura, 64)
         .expect("achatar pastas");
     assert_eq!(res.status, nucleo::StatusEtapa::Aplicada);
-    assert_eq!(res.arquivos_alterados, 4);
+    assert_eq!(res.arquivos_alterados, 9);
     assert_eq!(res.bytes_antes, res.bytes_depois);
 
     // Subpastas seguras vazias foram removidas e colisao preservada
@@ -192,13 +213,21 @@ fn achatar_pastas_seguras_consolida_subpastas_e_preserva_pastas_por_caminho() {
     assert!(bp.join("blocks/a__b__foo.json").is_file());
     assert!(bp.join("blocks/a__b__foo_1.json").is_file());
     assert!(bp.join("blocks/c__foo.json").is_file());
+    assert!(bp.join("worldgen/processors/sub__p.json").is_file());
+    assert!(bp.join("worldgen/structure_sets/sub__ss.json").is_file());
+    assert!(bp.join("worldgen/structures/sub__s.json").is_file());
+    assert!(bp.join("worldgen/template_pools/sub__tp.json").is_file());
+    assert!(!bp.join("worldgen/processors/sub").exists());
     assert!(rp.join("models/blocks/sub__m.geo.json").is_file());
     assert!(rp.join("animations/sub__a.animation.json").is_file());
+    assert!(rp.join("block_culling/sub__glass.json").is_file());
+    assert!(!rp.join("block_culling/sub").exists());
 
     // Pastas sensiveis a caminho intactas
     assert!(bp.join("loot_tables/sub/l.json").is_file());
     assert!(bp.join("functions/sub/f.mcfunction").is_file());
     assert!(bp.join("features/sub/feat.json").is_file());
+    assert!(bp.join("structures/sub/a.mcstructure").is_file());
     assert!(rp.join("textures/blocks/sub/t.png").is_file());
 
     // Consolidado em 1 unico blocks.brarchive e verificado com sucesso
@@ -209,4 +238,49 @@ fn achatar_pastas_seguras_consolida_subpastas_e_preserva_pastas_por_caminho() {
     assert!(!bp.join("__brarchive/blocks/a.brarchive").exists());
     assert!(br.archives_criados >= 1);
     verificar_brarchive_pack(&bp_orig, &bp, 64).expect("verificar brarchive pos-achatamento");
+}
+
+#[test]
+fn limpar_brarchives_vazios_remove_vazios_e_placeholders_mantendo_verificacao() {
+    let tmp = DirTemp::novo("limpar-vazios");
+    let orig = tmp.path().join("orig");
+    let opt = tmp.path().join("opt");
+
+    let manifest = br#"{"format_version":2,"header":{"name":"Teste","uuid":"11111111-1111-4111-8111-111111111111","version":[1,0,0]},"modules":[{"type":"data","uuid":"22222222-2222-4222-8222-222222222222","version":[1,0,0]}]}"#;
+    let bloco = br#"{"format_version":"1.21.0"}"#;
+    let estr = b"NBT-DATA";
+
+    escrever(&orig.join("manifest.json"), manifest);
+    escrever(&orig.join("blocks/a.json"), bloco);
+    escrever(&orig.join("structures/sub/s.mcstructure"), estr);
+
+    escrever(&opt.join("manifest.json"), manifest);
+    escrever(&opt.join("structures/sub/s.mcstructure"), estr);
+
+    let util = escrever_brarchive(&[("a.json", bloco)]).expect("util");
+    let vazio = escrever_brarchive(&[]).expect("vazio");
+    let placeholder = escrever_brarchive(&[("s.mcstructure", &[])]).expect("placeholder");
+
+    escrever(&opt.join("__brarchive/blocks.brarchive"), &util);
+    escrever(&opt.join("__brarchive/worldgen.brarchive"), &vazio);
+    escrever(
+        &opt.join("__brarchive/structures/sub.brarchive"),
+        &placeholder,
+    );
+    fs::create_dir_all(opt.join("blocks/vazia")).expect("criar pasta vazia");
+    fs::create_dir_all(opt.join("__brarchive/pasta_vazia")).expect("criar dir brarchive vazio");
+
+    let removidos = limpar_brarchives_vazios(&opt).expect("limpar vazios");
+    assert_eq!(removidos, 2);
+    assert!(opt.join("__brarchive/blocks.brarchive").is_file());
+    assert!(!opt.join("__brarchive/worldgen.brarchive").exists());
+    assert!(!opt.join("__brarchive/structures/sub.brarchive").exists());
+    assert!(!opt.join("__brarchive/structures").exists());
+    assert!(!opt.join("__brarchive/pasta_vazia").exists());
+    assert!(!opt.join("blocks").exists());
+
+    let ver = verificar_brarchive_pack(&orig, &opt, 64).expect("verificar pos-limpeza");
+    assert_eq!(ver.archives_lidos, 1);
+    assert_eq!(ver.arquivos_arquivados, 1);
+    assert_eq!(ver.arquivos_soltos, 2);
 }

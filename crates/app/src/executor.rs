@@ -544,7 +544,7 @@ fn executar_pipeline_etapa2(
         .unwrap_or_else(std::env::temp_dir);
     fs::create_dir_all(&base_temp).map_err(|e| format!("erro ao criar pasta temporária: {e}"))?;
 
-    let dir_exec = criar_pasta_unica(&base_temp, "etapa2")?;
+    let dir_exec = criar_pasta_unica(&base_temp, "e2")?;
     let _guard = GuardDir(dir_exec.clone());
 
     let dir_orig = dir_exec.join("original");
@@ -1108,7 +1108,7 @@ fn executar_pipeline_etapa2(
         .any(|e| e.nome == "achatar_pastas" && e.status == StatusEtapa::Aplicada)
     {
         verificacoes_ok.push(
-            "Subpastas seguras (blocks/items/entities/recipes/models/animations) reagrupadas e validadas no BDS"
+            "Subpastas seguras (blocks/items/entities/recipes/worldgen/models/animations/block_culling) reagrupadas e validadas no BDS"
                 .to_string(),
         );
     }
@@ -1204,9 +1204,8 @@ fn criar_pasta_unica(base: &Path, prefixo: &str) -> Result<PathBuf, String> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let pid = std::process::id();
     for tentativa in 0..1000u32 {
-        let p = base.join(format!("{prefixo}-{pid}-{nanos}-{tentativa}"));
+        let p = base.join(format!("{prefixo}-{:x}-{tentativa}", nanos & 0xffff_ffff));
         match fs::create_dir(&p) {
             Ok(()) => return Ok(p),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

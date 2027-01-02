@@ -8,8 +8,11 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+static SEQ_BDS: AtomicU64 = AtomicU64::new(0);
 
 use nucleo::pacote::EstruturaPacote;
 use nucleo::relatorio::{
@@ -115,13 +118,8 @@ pub fn executar_bds_com_modo(
         None
     };
 
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir_exec = cfg
-        .dir_exec_base
-        .join(format!("bds-{rotulo}-{}-{nanos}", std::process::id()));
+    let seq = SEQ_BDS.fetch_add(1, Ordering::Relaxed);
+    let dir_exec = cfg.dir_exec_base.join(format!("b-{rotulo}-{seq}"));
     let prep = preparar_instancia_bds_com_opcoes(
         cfg.bds_dir,
         &dir_exec,
@@ -158,11 +156,8 @@ fn gerar_level_dat_plano_limpo(
     dir_exec_base: &Path,
     bwrap: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir_boot = dir_exec_base.join(format!("bds-boot-flat-{}-{nanos}", std::process::id()));
+    let seq = SEQ_BDS.fetch_add(1, Ordering::Relaxed);
+    let dir_boot = dir_exec_base.join(format!("bf-{seq}"));
     fs::create_dir_all(&dir_boot).map_err(|e| format!("falha ao criar pasta boot: {e}"))?;
     let cfg_dummy = ConfigExecucaoBds {
         bds_dir,
@@ -545,11 +540,8 @@ pub fn carregar_ou_medir_base_sem_addon(
     timeout_seg: u64,
 ) -> Result<BaselineMundoSemAddon, String> {
     let _ = fs::create_dir_all(cache_dir);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pasta_vazia = dir_exec_base.join(format!("base-vazio-{}-{nanos}", std::process::id()));
+    let seq = SEQ_BDS.fetch_add(1, Ordering::Relaxed);
+    let pasta_vazia = dir_exec_base.join(format!("base-{seq}"));
     fs::create_dir_all(&pasta_vazia).map_err(|e| format!("falha ao criar pasta base: {e}"))?;
     fs::write(
         pasta_vazia.join("manifest.json"),

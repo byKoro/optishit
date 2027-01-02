@@ -8,9 +8,23 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use nucleo::etapas::brarchive::{aplicar_brarchive_nativo, verificar_brarchive_pack};
+static SEQ_BR: AtomicU64 = AtomicU64::new(0);
+
+fn caminho_sem_prefixo_verbatim(p: &Path) -> PathBuf {
+    let c = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    #[cfg(windows)]
+    if let Some(s) = c.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        return PathBuf::from(s);
+    }
+    c
+}
+
+use nucleo::etapas::brarchive::{
+    aplicar_brarchive_nativo, limpar_brarchives_vazios, verificar_brarchive_pack,
+};
 use nucleo::pacote::{EstruturaPacote, construir_inventario};
 use nucleo::{ErroNucleo, Limites, ResultadoEtapa, StatusEtapa, copiar_diretorio};
 use serde::Serialize;
@@ -49,11 +63,8 @@ pub fn otimizar_pasta_com_brarchive(
     let bytes_antes = inv_antes.total_bytes;
 
     let pai_temp = pasta_trabalho.parent().unwrap_or_else(|| Path::new("."));
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let work_dir = pai_temp.join(format!("brarchive-{}-{nanos}", std::process::id()));
+    let seq = SEQ_BR.fetch_add(1, Ordering::Relaxed);
+    let work_dir = pai_temp.join(format!("br-{seq}"));
     fs::create_dir_all(&work_dir).map_err(|e| ErroNucleo::io(work_dir.display().to_string(), e))?;
     let _guard = GuardDir(work_dir.clone());
 
@@ -94,7 +105,7 @@ pub fn otimizar_pasta_com_brarchive(
                 ));
                 continue;
             }
-            let slug = format!("pack_{idx:03}");
+            let slug = format!("p{idx}");
             copiar_diretorio(&src, &dir_in.join(&slug))?;
             mapa_packs.push((slug, rel.clone(), src));
         }
@@ -112,9 +123,11 @@ pub fn otimizar_pasta_com_brarchive(
         }
 
         let cfg_path = work_dir.join("pack_optimizer_config.json");
+        let dir_in_limpo = caminho_sem_prefixo_verbatim(&dir_in);
+        let dir_out_limpo = caminho_sem_prefixo_verbatim(&dir_out);
         let cfg = ConfigPackOptimizer {
-            input_directory: dir_in.to_string_lossy().into_owned(),
-            output_directory: dir_out.to_string_lossy().into_owned(),
+            input_directory: dir_in_limpo.to_string_lossy().into_owned(),
+            output_directory: dir_out_limpo.to_string_lossy().into_owned(),
             mode: "brarchive".to_string(),
             verbose_logging: false,
         };
@@ -141,6 +154,7 @@ pub fn otimizar_pasta_com_brarchive(
             // Nunca confiar no codigo de saida 0: validar cada pack logicamente
             let mut falha_validacao: Option<String> = None;
             let mut dup_removidas = 0usize;
+            let mut vazios_removidos = 0usize;
 
             for (slug, rel, dst_pack) in &mapa_packs {
                 let pack_in = dir_in.join(slug);
@@ -155,21 +169,48 @@ pub fn otimizar_pasta_com_brarchive(
                 match verificar_brarchive_pack(&pack_in, &pack_out, limites.max_profundidade_json) {
                     Ok(mut ver) => {
                         // Remove duplicatas soltas identicas (ex.: pasta materials/ no otimizador oficial)
+                        let mut dup_removidas_pack = 0usize;
                         for dup in ver.duplicatas_detectadas.drain(..) {
                             let cam_dup = pack_out.join(&dup);
                             if cam_dup.is_file() && fs::remove_file(&cam_dup).is_ok() {
-                                dup_removidas += 1;
+                                dup_removidas_pack += 1;
                             }
                         }
-                        if dup_removidas > 0 {
-                            verificar_brarchive_pack(
+                        dup_removidas += dup_removidas_pack;
+
+                        // Remove .brarchive vazios (0 entradas) ou so de placeholders e pastas vazias
+                        let vazios_pack = match limpar_brarchives_vazios(&pack_out) {
+                            Ok(n) => n,
+                            Err(e) => {
+                                falha_validacao = Some(format!(
+                                    "limpeza de .brarchive vazios falhou em '{}': {e}",
+                                    if rel.is_empty() { "raiz" } else { rel }
+                                ));
+                                break;
+                            }
+                        };
+                        vazios_removidos += vazios_pack;
+
+                        let ver_final = if dup_removidas_pack > 0 || vazios_pack > 0 {
+                            match verificar_brarchive_pack(
                                 &pack_in,
                                 &pack_out,
                                 limites.max_profundidade_json,
-                            )?;
-                        }
-                        archives_total += ver.archives_lidos;
-                        alterados += ver.arquivos_arquivados;
+                            ) {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    falha_validacao = Some(format!(
+                                        "revalidação falhou em '{}': {e}",
+                                        if rel.is_empty() { "raiz" } else { rel }
+                                    ));
+                                    break;
+                                }
+                            }
+                        } else {
+                            ver
+                        };
+                        archives_total += ver_final.archives_lidos;
+                        alterados += ver_final.arquivos_arquivados;
                         // Substitui pack de trabalho pela versao validada
                         substituir_conteudo_pasta(&pack_out, dst_pack)?;
                     }
@@ -196,6 +237,11 @@ pub fn otimizar_pasta_com_brarchive(
                 if dup_removidas > 0 {
                     observacoes.push(format!(
                         "{dup_removidas} duplicata(s) idêntica(s) entre arquivo solto e .brarchive foram removidas (Secao 4.4)."
+                    ));
+                }
+                if vazios_removidos > 0 {
+                    observacoes.push(format!(
+                        "{vazios_removidos} arquivo(s) .brarchive vazio(s)/placeholder e pastas vazias foram removidos."
                     ));
                 }
             }
@@ -330,11 +376,11 @@ fn executar_pack_optimizer(
     bwrap: Option<&Path>,
     timeout_seg: u64,
 ) -> Result<(), String> {
-    let bds_exe = fs::canonicalize(bds_exe).unwrap_or_else(|_| bds_exe.to_path_buf());
-    let bds_dir = fs::canonicalize(bds_dir).unwrap_or_else(|_| bds_dir.to_path_buf());
-    let work_dir = fs::canonicalize(work_dir).unwrap_or_else(|_| work_dir.to_path_buf());
-    let home_dir = fs::canonicalize(home_dir).unwrap_or_else(|_| home_dir.to_path_buf());
-    let cfg_path = fs::canonicalize(cfg_path).unwrap_or_else(|_| cfg_path.to_path_buf());
+    let bds_exe = caminho_sem_prefixo_verbatim(bds_exe);
+    let bds_dir = caminho_sem_prefixo_verbatim(bds_dir);
+    let work_dir = caminho_sem_prefixo_verbatim(work_dir);
+    let home_dir = caminho_sem_prefixo_verbatim(home_dir);
+    let cfg_path = caminho_sem_prefixo_verbatim(cfg_path);
     let arg_cfg = format!("PackOptimizerConfigPath={}", cfg_path.display());
 
     #[cfg(target_os = "linux")]

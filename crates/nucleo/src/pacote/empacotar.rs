@@ -59,6 +59,7 @@ pub fn empacotar_e_verificar_com_opcoes(
 
     match estrutura {
         EstruturaPacote::McpackUnico | EstruturaPacote::McaddonPastas { .. } => {
+            crate::etapas::brarchive::remover_dirs_vazios(pasta_staging)?;
             executar_7z_deflate(sete_zip, pasta_staging, &saida_abs, maximo)?;
         }
         EstruturaPacote::McaddonComMcpacks { subpacks } => {
@@ -77,9 +78,11 @@ pub fn empacotar_e_verificar_com_opcoes(
                     fs::create_dir_all(pai)
                         .map_err(|e| ErroNucleo::io(pai.display().to_string(), e))?;
                 }
+                crate::etapas::brarchive::remover_dirs_vazios(&pasta_sub)?;
                 executar_7z_deflate(sete_zip, &pasta_sub, &destino_mcpack, maximo)?;
             }
 
+            crate::etapas::brarchive::remover_dirs_vazios(&repack_dir)?;
             executar_7z_deflate(sete_zip, &repack_dir, &saida_abs, maximo)?;
         }
     }
@@ -123,7 +126,7 @@ fn executar_7z_deflate(
     // `-mmt=off` mantem o uso de memoria baixo (uma thread) para maquinas de 2 GB.
     let mut cmd = Command::new(sete_zip);
     cmd.current_dir(dir_origem)
-        .args(["a", "-tzip", "-mm=Deflate", "-mx=9"]);
+        .args(["a", "-tzip", "-mm=Deflate", "-mx=9", "-mtc=off"]);
     if maximo {
         cmd.args(["-mfb=258", "-mpass=15"]);
     }

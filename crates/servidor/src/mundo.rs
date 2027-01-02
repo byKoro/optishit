@@ -286,14 +286,14 @@ pub fn preparar_instancia_bds_com_opcoes(
             .any(|m| m.tipo == "data" || m.tipo == "script");
 
         if eh_bp {
-            let dst = world_bp.join(format!("addon_bp_{idx:03}"));
+            let dst = world_bp.join(format!("bp{idx}"));
             copiar_diretorio(&src, &dst).map_err(|e: ErroNucleo| e.to_string())?;
             bps_ativos.push(PackAtivo {
                 pack_id: man.uuid.clone(),
                 version: man.versao.clone(),
             });
         } else if eh_rp {
-            let dst = world_rp.join(format!("addon_rp_{idx:03}"));
+            let dst = world_rp.join(format!("rp{idx}"));
             copiar_diretorio(&src, &dst).map_err(|e: ErroNucleo| e.to_string())?;
             rps_ativos.push(PackAtivo {
                 pack_id: man.uuid.clone(),

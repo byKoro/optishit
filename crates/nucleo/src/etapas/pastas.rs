@@ -8,7 +8,7 @@
 //!
 //! Pastas referenciadas por caminho (`textures`, `sounds`, `loot_tables`, `trading`,
 //! `functions`, `structures`, `features`, `feature_rules`, `ui`, `scripts`, `materials`,
-//! `texts`, `fogs`, `manifest.json`, `pack_icon.png`) NUNCA sao tocadas.
+//! `texts`, `manifest.json`, `pack_icon.png`) NUNCA sao tocadas.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -24,6 +24,12 @@ const CATEGORIAS_SEGURAS_BP: &[&str] = &[
     "recipes",
     "spawn_rules",
     "biomes",
+    "worldgen/processors",
+    "worldgen/structure_sets",
+    "worldgen/structures",
+    "worldgen/template_pools",
+    "cameras/presets",
+    "dialogue",
 ];
 
 const CATEGORIAS_SEGURAS_RP: &[&str] = &[
@@ -35,10 +41,12 @@ const CATEGORIAS_SEGURAS_RP: &[&str] = &[
     "entity",
     "attachables",
     "particles",
+    "block_culling",
+    "fogs",
 ];
 
-const MAX_BYTES_NOME_ACHATADO: usize = 180;
-const MAX_PREFIXO_CURTO: usize = 120;
+const MAX_BYTES_NOME_ACHATADO: usize = 72;
+const MAX_PREFIXO_CURTO: usize = 48;
 
 type MovimentoArquivo = (PathBuf, PathBuf, u64);
 
