@@ -179,6 +179,18 @@ fn achatar_pastas_seguras_consolida_subpastas_e_preserva_pastas_por_caminho() {
         br#"{"format_version":"1.26.10"}"#,
     );
     escrever(
+        &bp.join("animations/sub/a.json"),
+        br#"{"format_version":"1.10.0"}"#,
+    );
+    escrever(
+        &bp.join("animation_controllers/sub/ac.json"),
+        br#"{"format_version":"1.10.0"}"#,
+    );
+    escrever(
+        &bp.join("aim_assist/presets/sub/p.json"),
+        br#"{"format_version":"1.21.50"}"#,
+    );
+    escrever(
         &rp.join("models/blocks/sub/m.geo.json"),
         br#"{"geo":"model"}"#,
     );
@@ -189,6 +201,14 @@ fn achatar_pastas_seguras_consolida_subpastas_e_preserva_pastas_por_caminho() {
     escrever(
         &rp.join("block_culling/sub/glass.json"),
         br#"{"format_version":"1.21.80"}"#,
+    );
+    escrever(
+        &rp.join("biomes/sub/b.client_biome.json"),
+        br#"{"format_version":"1.21.40"}"#,
+    );
+    escrever(
+        &rp.join("items/sub/i.json"),
+        br#"{"format_version":"1.10.0"}"#,
     );
 
     // Pastas que NUNCA devem ser tocadas
@@ -204,7 +224,7 @@ fn achatar_pastas_seguras_consolida_subpastas_e_preserva_pastas_por_caminho() {
     let res = nucleo::etapas::pastas::achatar_pastas_seguras(&tmp.0, &estrutura, 64)
         .expect("achatar pastas");
     assert_eq!(res.status, nucleo::StatusEtapa::Aplicada);
-    assert_eq!(res.arquivos_alterados, 9);
+    assert_eq!(res.arquivos_alterados, 14);
     assert_eq!(res.bytes_antes, res.bytes_depois);
 
     // Subpastas seguras vazias foram removidas e colisao preservada
@@ -218,10 +238,20 @@ fn achatar_pastas_seguras_consolida_subpastas_e_preserva_pastas_por_caminho() {
     assert!(bp.join("worldgen/structures/sub__s.json").is_file());
     assert!(bp.join("worldgen/template_pools/sub__tp.json").is_file());
     assert!(!bp.join("worldgen/processors/sub").exists());
+    assert!(bp.join("animations/sub__a.json").is_file());
+    assert!(!bp.join("animations/sub").exists());
+    assert!(bp.join("animation_controllers/sub__ac.json").is_file());
+    assert!(!bp.join("animation_controllers/sub").exists());
+    assert!(bp.join("aim_assist/presets/sub__p.json").is_file());
+    assert!(!bp.join("aim_assist/presets/sub").exists());
     assert!(rp.join("models/blocks/sub__m.geo.json").is_file());
     assert!(rp.join("animations/sub__a.animation.json").is_file());
     assert!(rp.join("block_culling/sub__glass.json").is_file());
     assert!(!rp.join("block_culling/sub").exists());
+    assert!(rp.join("biomes/sub__b.client_biome.json").is_file());
+    assert!(!rp.join("biomes/sub").exists());
+    assert!(rp.join("items/sub__i.json").is_file());
+    assert!(!rp.join("items/sub").exists());
 
     // Pastas sensiveis a caminho intactas
     assert!(bp.join("loot_tables/sub/l.json").is_file());

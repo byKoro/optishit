@@ -24,6 +24,10 @@ const CATEGORIAS_SEGURAS_BP: &[&str] = &[
     "recipes",
     "spawn_rules",
     "biomes",
+    "animations",
+    "animation_controllers",
+    "aim_assist/categories",
+    "aim_assist/presets",
     "worldgen/processors",
     "worldgen/structure_sets",
     "worldgen/structures",
@@ -43,6 +47,8 @@ const CATEGORIAS_SEGURAS_RP: &[&str] = &[
     "particles",
     "block_culling",
     "fogs",
+    "biomes",
+    "items",
 ];
 
 const MAX_BYTES_NOME_ACHATADO: usize = 72;
